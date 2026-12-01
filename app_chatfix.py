@@ -1,0 +1,850 @@
+import os
+import sqlite3
+import secrets
+import uuid
+import mimetypes
+from functools import wraps
+from flask import Flask, request, jsonify, g, send_file
+from werkzeug.security import generate_password_hash, check_password_hash
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+def pick_db_path():
+    # 1) путь из переменной окружения ZERO_DB_PATH (или старой NEXUS_DB_PATH)
+    env = (os.environ.get("ZERO_DB_PATH") or os.environ.get("NEXUS_DB_PATH") or "").strip()
+    if env:
+        os.makedirs(os.path.dirname(os.path.abspath(env)), exist_ok=True)
+        return env
+    # 2) типичные папки постоянного хранилища, если они есть и доступны для записи
+    for d in ("/data", "/app/data", "/mnt/data"):
+        if os.path.isdir(d) and os.access(d, os.W_OK):
+            return os.path.join(d, "nexus.db")
+    # 3) запасной вариант: рядом с кодом (может стираться при обновлении!)
+    return os.path.join(ROOT, "nexus.db")
+
+DB_PATH = pick_db_path()
+
+# Если задана DATABASE_URL (PostgreSQL), данные хранятся во внешней базе и не пропадают
+# при обновлении приложения. Без неё используется SQLite-файл, как раньше.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+PG = DATABASE_URL.startswith(("postgres://", "postgresql://"))
+if PG:
+    import psycopg2
+    import psycopg2.extras
+    DB_ERRORS = (psycopg2.IntegrityError,)
+    print("ZERO database: PostgreSQL (DATABASE_URL)", flush=True)
+else:
+    DB_ERRORS = (sqlite3.IntegrityError,)
+    print("ZERO database:", DB_PATH, flush=True)
+
+class PGConn:
+    """Тонкая обёртка, чтобы остальной код работал одинаково с SQLite и PostgreSQL."""
+    def __init__(self):
+        self.c = psycopg2.connect(DATABASE_URL, connect_timeout=15,
+                                  cursor_factory=psycopg2.extras.RealDictCursor)
+    def execute(self, sql, params=()):
+        cur = self.c.cursor()
+        cur.execute(sql.replace("?", "%s"), params)
+        return cur
+    def commit(self):
+        self.c.commit()
+    def rollback(self):
+        self.c.rollback()
+    def close(self):
+        self.c.close()
+app = Flask(__name__)
+
+# Persistent media storage (configurable for hosting platforms).
+def pick_upload_dir():
+    env = (os.environ.get("ZERO_UPLOAD_DIR") or "").strip()
+    if env:
+        os.makedirs(env, exist_ok=True)
+        return env
+    for d in ("/data/uploads", "/app/data/uploads", "/mnt/data/zero_uploads"):
+        parent = os.path.dirname(d)
+        if os.path.isdir(parent) and os.access(parent, os.W_OK):
+            os.makedirs(d, exist_ok=True)
+            return d
+    d = os.path.join(ROOT, "uploads")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+UPLOAD_DIR = pick_upload_dir()
+MAX_MEDIA_BYTES = 25 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = MAX_MEDIA_BYTES + 1024 * 1024
+ALLOWED_MEDIA = {
+    "image/jpeg", "image/png", "image/webp", "image/gif",
+    "video/mp4", "video/webm", "application/pdf",
+    "text/plain", "application/zip",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+}
+
+PAGE = r"""<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a0a10"><title>ZERO v0.5</title>
+<style>
+:root{color-scheme:dark;--bg:#0a0a10;--s1:#12121a;--s2:#1a1a25;--s3:#242433;--line:#272736;--tx:#f3f3f9;--mu:#8e90a6;--v:#8b5cf6;--grad:linear-gradient(135deg,#7c3aed,#5b7cfa);--r:14px;--rl:22px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:radial-gradient(900px 500px at 8% -10%,rgba(124,58,237,.24),transparent 60%),radial-gradient(700px 500px at 100% 100%,rgba(91,124,250,.13),transparent 60%),var(--bg);color:var(--tx);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;-webkit-tap-highlight-color:transparent;overflow-x:hidden}
+button,input,textarea{font:inherit;color:inherit}button{cursor:pointer}
+.hidden{display:none!important}.muted{color:var(--mu)}
+.ic{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+@keyframes up{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:translateY(8px) scale(.96)}to{opacity:1;transform:none}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.45}}
+@keyframes slide{from{opacity:0;transform:translateX(18px)}to{opacity:1;transform:none}}
+.view-in{animation:up .4s ease both}
+.logo{width:44px;height:44px;border-radius:14px;background:var(--grad);display:grid;place-items:center;color:#fff;box-shadow:0 8px 24px rgba(124,58,237,.35);flex:none}
+.logo .ic{width:58%;height:58%;stroke-width:2.6}.logo.sm{width:36px;height:36px;border-radius:12px}.logo.lg{width:72px;height:72px;border-radius:24px;margin:0 auto}
+.word{font-weight:800;letter-spacing:4px}
+.btn{position:relative;border:0;border-radius:var(--r);padding:13px 18px;font-weight:600;color:#fff;background:var(--s3);transition:transform .15s,filter .2s}
+.btn:active{transform:scale(.97)}.btn.primary{background:var(--grad);box-shadow:0 10px 26px rgba(124,58,237,.3)}
+.btn.loading{pointer-events:none}.btn.loading span{opacity:0}.btn.loading::after{content:"";position:absolute;inset:0;margin:auto;width:18px;height:18px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:spin .7s linear infinite}
+.icon-btn{width:40px;height:40px;border:0;border-radius:12px;background:transparent;color:var(--mu);display:grid;place-items:center;transition:background .2s,color .2s,transform .15s}
+.icon-btn:active{transform:scale(.92)}
+@media(hover:hover){.btn:hover{filter:brightness(1.12)}.icon-btn:hover{background:var(--s3);color:#fff}.person:hover{background:var(--s2)}}
+input,textarea{width:100%;padding:13px 14px;background:var(--s1);border:1px solid var(--line);border-radius:var(--r);outline:none;font-size:16px;transition:border-color .2s,box-shadow .2s}
+textarea{resize:none;height:92px}
+input:focus,textarea:focus{border-color:var(--v);box-shadow:0 0 0 3px rgba(139,92,246,.2)}
+label{display:block;font-size:12px;color:var(--mu);margin:16px 0 7px}
+/* auth */
+.auth{min-height:100dvh;display:grid;place-items:center;padding:20px}
+.auth-box{width:min(420px,100%);text-align:center}
+.auth .word{font-size:26px;margin-top:14px}
+.head-sw.swap{animation:up .3s ease both}
+.auth h1{font-size:26px;margin:20px 0 6px}.auth p{margin:0;font-size:14px}
+.card{margin-top:24px;padding:20px;text-align:left;background:rgba(26,26,37,.7);border:1px solid var(--line);border-radius:var(--rl);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+.tabs{position:relative;display:grid;grid-template-columns:1fr 1fr;background:var(--bg);border-radius:12px;padding:4px}
+.ind{position:absolute;top:4px;bottom:4px;left:4px;width:calc(50% - 4px);border-radius:9px;background:var(--grad);transition:transform .28s cubic-bezier(.4,0,.2,1)}
+.tabs[data-mode=register] .ind{transform:translateX(100%)}
+.tab{position:relative;z-index:1;border:0;background:none;color:var(--mu);padding:10px;border-radius:9px;font-weight:600;transition:color .2s}.tab.active{color:#fff}
+#authBtn{width:100%;margin-top:22px}.err{color:#ff8a94;font-size:13px;min-height:20px;margin-top:12px;text-align:center}
+/* tabs */
+.ptabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:10px 14px 4px;background:var(--bg);border-radius:12px;padding:4px}
+.ptab{border:0;background:none;color:var(--mu);padding:9px;border-radius:9px;font-weight:600;transition:color .2s,background .2s}.ptab.active{background:var(--grad);color:#fff}
+/* shell */
+.shell{height:100dvh;display:grid;grid-template-columns:330px 1fr;max-width:1320px;margin:auto}
+.side{display:flex;flex-direction:column;min-height:0;background:var(--s1);border-right:1px solid var(--line)}
+.side-top{display:flex;align-items:center;gap:12px;padding:16px 16px 8px}.side-top .word{font-size:18px}
+.search{position:relative;margin:8px 14px}.search .ic{position:absolute;left:13px;top:50%;margin-top:-10px;color:var(--mu)}.search input{padding-left:42px;background:var(--bg)}
+.cap{font-size:11px;letter-spacing:1.5px;color:var(--mu);margin:12px 20px 6px;text-transform:uppercase}
+.users{flex:1;overflow:auto;padding:0 10px;overscroll-behavior:contain}
+.person{width:100%;display:flex;align-items:center;gap:12px;padding:10px;border:0;border-radius:var(--r);background:none;text-align:left;margin-bottom:2px;transition:background .2s,transform .15s}
+.person:active{transform:scale(.98)}.person.active{background:linear-gradient(110deg,rgba(124,58,237,.35),rgba(91,124,250,.2))}
+.pt{min-width:0}.pt b,.pt span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pt b{font-size:15px}.pt span{font-size:12.5px;color:var(--mu)}
+.av{width:44px;height:44px;border-radius:15px;display:grid;place-items:center;font-weight:700;font-size:18px;color:#fff;flex:none;background:var(--s3)}
+.av.xl{width:104px;height:104px;border-radius:34px;font-size:44px;border:4px solid var(--s2);margin:-52px auto 0;position:relative;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+.me{display:flex;align-items:center;gap:6px;padding:10px;border-top:1px solid var(--line);padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.version{font-size:10px;letter-spacing:.6px;color:var(--mu);text-align:center;padding:4px 8px 8px;opacity:.75}
+.saved-card{border:1px solid rgba(139,92,246,.35);background:linear-gradient(135deg,rgba(124,58,237,.18),rgba(91,124,250,.10));border-radius:18px;padding:18px;max-width:420px;margin:0 auto}
+.saved-card .saved-icon{width:62px;height:62px;border-radius:20px;margin:0 auto 12px;display:grid;place-items:center;background:var(--grad);color:white;font-size:26px}
+.saved-card h3{margin:0 0 6px;font-size:20px}
+.saved-card p{color:var(--mu);margin:0 0 14px;font-size:14px}
+.saved-open{border:0;border-radius:12px;padding:11px 16px;color:#fff;background:var(--grad);font-weight:700}
+.me-btn{flex:1;min-width:0;display:flex;align-items:center;gap:12px;border:0;background:none;text-align:left;padding:6px;border-radius:var(--r)}
+.me-btn .av{width:40px;height:40px;font-size:16px;border-radius:13px}
+.note{text-align:center;color:var(--mu);padding:32px 18px;font-size:13px;animation:up .3s ease both}.note b{display:block;color:var(--tx);font-size:15px;margin:10px 0 4px}.note span{display:block}.note .ic{width:36px;height:36px;color:var(--v)}
+.sk{animation:pulse 1.3s ease-in-out infinite}.sk .av{background:var(--s3)}.sk .lines{flex:1}.sk i{display:block;height:11px;border-radius:6px;background:var(--s3);margin:6px 0;width:70%}.sk i+i{width:45%}
+.main{min-width:0;min-height:0;display:flex;flex-direction:column;background:rgba(13,13,20,.6)}
+.empty{margin:auto;text-align:center;padding:20px;animation:up .4s ease both}.empty h3{margin:18px 0 6px;font-size:20px}.empty .logo{opacity:.9}
+.dialog{flex:1;min-height:0;display:flex;flex-direction:column}.dialog.in{animation:slide .25s ease both}
+.dhead{display:flex;align-items:center;gap:6px;padding:10px 14px;border-bottom:1px solid var(--line);background:var(--s1)}
+.back{display:none}.peer{flex:1;min-width:0;display:flex;align-items:center;gap:12px;border:0;background:none;text-align:left;padding:4px;border-radius:var(--r)}
+.peer b,.peer span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.peer span{font-size:12.5px;color:var(--mu)}
+
+.media-tools{display:flex;align-items:center;gap:8px}.file-btn{width:42px;height:42px;border:0;border-radius:12px;background:var(--s2);color:var(--mu);display:grid;place-items:center;flex:none}.file-btn:hover{color:#fff;background:var(--s3)}.media-preview{display:block;max-width:min(340px,72vw);max-height:360px;border-radius:12px;object-fit:contain;margin:3px 0}.media-video{max-width:min(340px,72vw);max-height:360px;border-radius:12px;display:block;margin:3px 0}.file-card{display:flex;gap:10px;align-items:center;padding:10px 12px;border-radius:12px;background:rgba(0,0,0,.14);min-width:170px;max-width:320px}.file-card a{color:inherit;text-decoration:none;overflow-wrap:anywhere}.file-meta{font-size:12px;color:var(--mu)}.uploading{opacity:.7}
+.messages{flex:1;min-height:0;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:8px;overscroll-behavior:contain}
+.msg{max-width:min(75%,520px);padding:9px 13px 7px;border-radius:18px 18px 18px 6px;background:var(--s3);align-self:flex-start;overflow-wrap:anywhere}
+.msg.mine{align-self:flex-end;background:var(--grad);border-radius:18px 18px 6px 18px}.msg.new{animation:pop .25s ease both}
+.msg .t{white-space:pre-wrap}.msg .tm{font-size:10.5px;opacity:.72;text-align:right;margin-top:3px}.msg .receipt{margin-left:4px;font-weight:700;letter-spacing:-1px}.msg .receipt.read{color:#c6a8ff;opacity:1}.msg.pending{opacity:.78}.msg.failed{opacity:1;border:1px solid #ef6675}.msg .retry{background:transparent;border:0;color:#ff8792;text-decoration:underline;font:inherit;cursor:pointer;margin-left:4px}
+.sk-msg{height:38px;width:55%;border-radius:18px;background:var(--s3);animation:pulse 1.3s ease-in-out infinite}.sk-msg.b{align-self:flex-end;width:40%}
+.send{display:flex;gap:10px;padding:10px 12px;padding-bottom:max(10px,env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--s1)}
+.send input{border-radius:22px;padding:12px 18px}
+.send-btn{width:46px;height:46px;border:0;border-radius:50%;background:var(--grad);color:#fff;display:grid;place-items:center;flex:none;transition:transform .15s}
+.send-btn:active{transform:scale(.9)}.send-btn.pop{animation:pop .25s ease}
+/* profile */
+.sheet{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:16px}
+.sheet-bg{position:absolute;inset:0;background:rgba(0,0,0,.6);animation:fade .2s ease both}@keyframes fade{from{opacity:0}}
+.panel{position:relative;width:min(420px,100%);max-height:92dvh;overflow:auto;background:var(--s2);border:1px solid var(--line);border-radius:26px;animation:pop .28s ease both;padding-bottom:20px}
+.banner{height:110px;background:var(--grad)}.x{position:absolute;top:10px;right:10px;background:rgba(0,0,0,.3);color:#fff;z-index:2}
+.pbody{text-align:center;padding:0 20px}.pbody h2{margin:14px 0 2px;font-size:22px}
+.pill{display:inline-block;margin-top:12px;padding:6px 14px;border-radius:99px;background:rgba(139,92,246,.18);color:#d2c3ff;font-size:13px}.pill.dim{background:var(--s3);color:var(--mu)}
+.pcard{margin:18px 0;text-align:left;background:var(--s1);border:1px solid var(--line);border-radius:var(--r);padding:4px 16px}
+.row{padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}.row small{display:block;color:var(--mu);font-size:11px;letter-spacing:1px;text-transform:uppercase;margin-bottom:4px}.row div{white-space:pre-wrap;overflow-wrap:anywhere}
+.pbody .btn{width:100%}.pform{padding:0 20px}.pform .acts{display:flex;gap:10px;margin-top:20px}.pform .acts .btn{flex:1}
+/* ZERO native action dialogs */
+.action-sheet{position:fixed;inset:0;z-index:60;display:grid;place-items:center;padding:18px;background:rgba(0,0,0,.48);backdrop-filter:blur(5px)}
+.action-sheet.hidden{display:none}.action-panel{width:min(420px,100%);background:var(--s1);border:1px solid var(--line);border-radius:22px;box-shadow:0 24px 70px rgba(0,0,0,.32);overflow:hidden;animation:actionIn .16s ease-out}
+@keyframes actionIn{from{transform:translateY(8px) scale(.98);opacity:.5}to{transform:none;opacity:1}}
+.action-head{padding:18px 18px 12px}.action-head h3{margin:0 0 6px;font-size:17px}.action-head p{margin:0;color:var(--mu);font-size:13px;line-height:1.45;overflow-wrap:anywhere}
+.action-items{padding:6px 10px 10px;display:grid;gap:4px}.action-item{border:0;background:transparent;color:var(--tx);display:flex;align-items:center;gap:12px;padding:12px;border-radius:13px;text-align:left;font:inherit;cursor:pointer}.action-item:hover,.action-item:active{background:var(--s3)}.action-item.danger{color:#ef626b}.action-item .action-emoji{width:26px;text-align:center;font-size:18px}.action-cancel{border-top:1px solid var(--line);width:100%;padding:14px;background:transparent;border:0;color:var(--mu);font:inherit;cursor:pointer}
+.action-field{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:12px;background:var(--s2);color:var(--tx);padding:12px;font:inherit;margin-top:12px}.action-buttons{display:flex;gap:9px;padding:0 16px 16px}.action-buttons button{flex:1}.action-item small{display:block;color:var(--mu);font-size:11px;margin-top:2px}
+.toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,12px);background:var(--s3);border:1px solid var(--line);padding:11px 18px;border-radius:14px;opacity:0;pointer-events:none;transition:.25s;z-index:30;max-width:90vw;text-align:center}.toast.show{opacity:1;transform:translate(-50%,0)}
+@media(max-width:700px){
+.shell{grid-template-columns:1fr}.main{display:none}.shell.chat-open .side{display:none}.shell.chat-open .main{display:flex}
+.back{display:grid}.msg{max-width:85%}.sheet{place-items:end center;padding:0}.panel{border-radius:26px 26px 0 0;width:100%}
+}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<symbol id="i-logo" viewBox="0 0 24 24"><path d="M6 19V5l12 14V5"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+<symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="M6 6l12 12"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+<symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+</svg>
+
+<section id="auth" class="auth"><div class="auth-box">
+<div class="logo lg"><svg class="ic"><use href="#i-logo"/></svg></div><div class="word">ZERO</div><div class="muted" style="font-size:12px;margin-top:6px">v0.5</div>
+<div id="authHead" class="head-sw"><h1 id="authTitle">С возвращением</h1><p id="authSub" class="muted">Войди, чтобы продолжить общение</p></div>
+<div class="card"><div id="tabs" class="tabs" data-mode="login"><i class="ind"></i><button type="button" id="loginTab" class="tab active">Вход</button><button type="button" id="regTab" class="tab">Регистрация</button></div>
+<form id="authForm"><label for="username">Имя пользователя</label><input id="username" minlength="3" maxlength="20" placeholder="Например, player_01" autocomplete="username" autocapitalize="none" required>
+<label for="password">Пароль</label><input id="password" type="password" minlength="6" placeholder="Минимум 6 символов" autocomplete="current-password" required>
+<button id="authBtn" class="btn primary"><span>Войти</span></button><div id="error" class="err" role="alert"></div></form></div><div class="version">ZERO v0.5</div>
+</div></section>
+
+<div id="shell" class="shell hidden">
+<aside class="side">
+<div class="side-top"><div class="logo sm"><svg class="ic"><use href="#i-logo"/></svg></div><span class="word">ZERO</span><span class="muted" style="font-size:11px;margin-left:auto">v0.5</span></div>
+<div class="search"><svg class="ic"><use href="#i-search"/></svg><input id="q" placeholder="Поиск людей" autocomplete="off"></div>
+<div class="ptabs"><button type="button" id="tabChats" class="ptab active">Чаты</button><button type="button" id="tabUsers" class="ptab">Люди</button></div><div id="users" class="users"></div>
+<div class="me"><button id="meBtn" class="me-btn"><div id="meAv" class="av"></div><div class="pt"><b id="meName"></b><span id="meSub"></span></div></button>
+<button id="logout" class="icon-btn" aria-label="Выйти"><svg class="ic"><use href="#i-logout"/></svg></button></div><div class="version">ZERO v0.5</div>
+</aside>
+<main class="main">
+<div id="empty" class="empty"><div class="saved-card"><div class="saved-icon">★</div><h3>Сохранённое</h3><p>Твоё личное пространство для сообщений, заметок, фотографий и файлов.</p><button class="saved-open" id="savedOpen" type="button">Открыть сохранённое</button></div></div>
+<section id="dialog" class="dialog hidden">
+<div class="dhead"><button id="back" class="icon-btn back" aria-label="Назад"><svg class="ic"><use href="#i-back"/></svg></button>
+<button id="peerBtn" class="peer"><div id="peerAv" class="av"></div><div class="pt"><b id="chatName"></b><span id="chatSt"></span></div></button></div>
+<div id="messages" class="messages"></div>
+<form id="sendForm" class="send"><button id="fileBtn" class="file-btn" type="button" title="Фото, видео или файл">＋</button><input id="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,.pdf,.txt,.zip,.docx,.xlsx" hidden><input id="message" maxlength="2000" placeholder="Написать сообщение..." autocomplete="off"><button id="sendBtn" class="send-btn" aria-label="Отправить"><svg class="ic"><use href="#i-send"/></svg></button></form>
+</section>
+</main></div>
+
+<div id="prof" class="sheet hidden"><div id="profBg" class="sheet-bg"></div>
+<div class="panel"><button id="profX" class="icon-btn x" aria-label="Закрыть"><svg class="ic"><use href="#i-close"/></svg></button>
+<div class="banner"></div><div id="profBody"></div>
+<form id="profForm" class="pform hidden"><label for="pfName">Отображаемое имя</label><input id="pfName" maxlength="32" placeholder="Как тебя называть">
+<label for="pfStatus">Статус</label><input id="pfStatus" maxlength="60" placeholder="Чем занят?">
+<label for="pfBio">О себе</label><textarea id="pfBio" maxlength="300" placeholder="Пара слов о тебе"></textarea>
+<div class="acts"><button type="button" id="pfCancel" class="btn">Отмена</button><button id="pfSave" class="btn primary"><span>Сохранить</span></button></div></form></div></div>
+<div id="actionSheet" class="action-sheet hidden" role="dialog" aria-modal="true"><div class="action-panel"><div id="actionContent"></div></div></div>
+<div id="toast" class="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const ic=n=>'<svg class="ic"><use href="#i-'+n+'"/></svg>';
+let token=localStorage.getItem('nx_token')||'',me=JSON.parse(localStorage.getItem('nx_user')||'null'),myProf=null,selected=null,register=false,lastId=-1,timer=null,tick=0,users=[],usersSig='',busy=false,curProf=null,tt=null,tab='chats',chats=[],chatsSig='';
+let messageLoadSeq=0,messageLoadBusy=false,usersLoadBusy=false,chatsLoadBusy=false;
+const contactPrefs=JSON.parse(localStorage.getItem('zero_contact_prefs')||'{}');
+const hiddenMessages=JSON.parse(localStorage.getItem('zero_hidden_messages')||'[]');
+const savePrefs=()=>localStorage.setItem('zero_contact_prefs',JSON.stringify(contactPrefs));
+const nm=u=>u.isSaved?'Сохранённое':(contactPrefs[u.id]?.name||u.display_name||u.username);
+const savedUser=()=>({id:me.id,username:me.username,display_name:'Сохранённое',status:'Личное хранилище',isSaved:true,last_body:'Личные заметки и файлы'});
+const cid=()=>(window.crypto&&crypto.randomUUID)?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2);
+function h(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
+function hue(s){let v=0;for(const c of s)v=(v*31+c.charCodeAt(0))%360;return v}
+function paint(el,u){const pref=contactPrefs[u.id],a=hue(u.username);if(pref?.avatar){el.textContent='';el.style.backgroundImage='url('+pref.avatar+')';el.style.backgroundSize='cover';el.style.backgroundPosition='center';return}el.style.backgroundImage='';el.textContent=nm(u)[0].toUpperCase();el.style.background='linear-gradient(135deg,hsl('+a+' 62% 48%),hsl('+((a+55)%360)+' 62% 36%))'}
+function closeAction(){ $('actionSheet').classList.add('hidden');$('actionContent').innerHTML=''; }
+function actionOpen(title,subtitle,items,cancel=true){const content=$('actionContent');content.innerHTML='';const head=h('div','action-head');head.append(h('h3','',title));if(subtitle)head.append(h('p','',subtitle));content.append(head);const list=h('div','action-items');items.forEach(it=>{const b=h('button','action-item'+(it.danger?' danger':''));b.type='button';b.append(h('span','action-emoji',it.icon||'•'));const text=h('span');text.append(h('span','',it.label));if(it.hint)text.append(h('small','',it.hint));b.append(text);b.onclick=()=>{closeAction();it.run()};list.append(b)});content.append(list);if(cancel){const c=h('button','action-cancel','Отмена');c.type='button';c.onclick=closeAction;content.append(c)}$('actionSheet').classList.remove('hidden');}
+$('actionSheet').onclick=e=>{if(e.target===$('actionSheet'))closeAction()};
+function contactMenu(u){if(u.isSaved)return;actionOpen('Настройки контакта',nm(u),[
+{icon:'✏️',label:'Изменить личное имя',run:()=>contactNameEdit(u)},
+{icon:'🖼️',label:'Установить личную аватарку',hint:'Видна только тебе',run:()=>contactAvatarSet(u)},
+{icon:'↩️',label:'Сбросить персональные настройки',danger:true,run:()=>{delete contactPrefs[u.id];savePrefs();renderUsers();if(selected?.id===u.id)headFill();toast('Настройки контакта сброшены')}}]);}
+function contactNameEdit(u){const content=$('actionContent');content.innerHTML='';const head=h('div','action-head');head.append(h('h3','','Личное имя'),h('p','','Имя отображается только у тебя.'));const field=h('input','action-field');field.placeholder='Имя контакта';field.value=contactPrefs[u.id]?.name||'';field.maxLength=40;content.append(head,field);const btns=h('div','action-buttons');const cancel=h('button','btn','Отмена');cancel.onclick=closeAction;const save=h('button','btn primary','Сохранить');save.onclick=()=>{contactPrefs[u.id]=contactPrefs[u.id]||{};contactPrefs[u.id].name=field.value.trim();if(!contactPrefs[u.id].name)delete contactPrefs[u.id].name;savePrefs();closeAction();renderUsers();if(selected?.id===u.id)headFill()};btns.append(cancel,save);content.append(btns);$('actionSheet').classList.remove('hidden');field.focus()}
+function contactAvatarSet(u){const inp=document.createElement('input');inp.type='file';inp.accept='image/*';inp.onchange=()=>{const f=inp.files?.[0];if(!f)return;if(f.size>1200*1024){toast('Фото до 1,2 МБ');return}const r=new FileReader();r.onload=()=>{contactPrefs[u.id]=contactPrefs[u.id]||{};contactPrefs[u.id].avatar=r.result;savePrefs();renderUsers();if(selected?.id===u.id)headFill();toast('Личная аватарка установлена')};r.readAsDataURL(f)};inp.click()}
+function messageMenu(m,el){const own=m.sender_id===me.id;const items=[{icon:'↩️',label:'Ответить',run:()=>{const input=$('message');input.value='Ответ: '+(m.body||'').slice(0,120)+'\n';input.focus()}},{icon:'📋',label:'Копировать текст',run:()=>navigator.clipboard?.writeText(m.body||'').then(()=>toast('Скопировано')).catch(()=>toast('Не удалось скопировать'))}];if(own)items.push({icon:'✏️',label:'Изменить сообщение',run:()=>editMessage(m)});items.push({icon:'🗑️',label:'Удалить у меня',danger:true,run:()=>{hiddenMessages.push(String(m.id));localStorage.setItem('zero_hidden_messages',JSON.stringify([...new Set(hiddenMessages)]));el.remove();toast('Удалено только у тебя')}});if(own)items.push({icon:'🗑️',label:'Удалить у всех',hint:'Сообщение удалится у обоих участников',danger:true,run:()=>confirmDeleteAll(m)});actionOpen('Действия с сообщением',m.body||'Медиа или вложение',items)}
+function editMessage(m){const content=$('actionContent');content.innerHTML='';const head=h('div','action-head');head.append(h('h3','','Изменить сообщение'),h('p','','После сохранения обновится в чате.'));const field=h('textarea','action-field');field.rows=4;field.value=m.body||'';field.maxLength=2000;content.append(head,field);const btns=h('div','action-buttons');const cancel=h('button','btn','Отмена');cancel.onclick=closeAction;const save=h('button','btn primary','Сохранить');save.onclick=()=>{const body=field.value.trim();if(!body){toast('Сообщение не может быть пустым');return}save.disabled=true;api('/api/messages/'+m.id,{method:'PATCH',body:JSON.stringify({body})}).then(()=>{closeAction();loadMessages(false);toast('Сообщение изменено')}).catch(e=>{save.disabled=false;toast(e.message)})};btns.append(cancel,save);content.append(btns);$('actionSheet').classList.remove('hidden');field.focus()}
+function confirmDeleteAll(m){actionOpen('Удалить у всех?', 'Это удалит твоё сообщение у тебя и у собеседника. Действие нельзя отменить.',[{icon:'🗑️',label:'Удалить у всех',danger:true,run:()=>api('/api/messages/'+m.id,{method:'DELETE'}).then(()=>{loadMessages(false);toast('Сообщение удалено у всех')}).catch(e=>toast(e.message))}]);}
+async function api(url,opt={}){const hd={'Content-Type':'application/json'};if(token)hd.Authorization='Bearer '+token;let r;try{r=await fetch(url,{...opt,headers:hd})}catch(e){throw Error('Нет соединения с сервером')}
+let d=await r.json().catch(()=>({error:'Ошибка сервера'}));if(!r.ok){if(r.status===401&&token&&!url.startsWith('/api/log'))logoutLocal();throw Error(d.error||'Ошибка')}return d}
+const skUsers=n=>'<div class="person sk"><div class="av"></div><div class="lines"><i></i><i></i></div></div>'.repeat(n);
+function mode(v){register=v;$('tabs').dataset.mode=v?'register':'login';$('loginTab').classList.toggle('active',!v);$('regTab').classList.toggle('active',v);$('authBtn').firstElementChild.textContent=v?'Создать аккаунт':'Войти';$('authTitle').textContent=v?'Создай аккаунт':'С возвращением';$('authSub').textContent=v?'Это займёт меньше минуты':'Войди, чтобы продолжить общение';$('password').autocomplete=v?'new-password':'current-password';$('error').textContent='';const f=$('authHead');f.classList.remove('swap');void f.offsetWidth;f.classList.add('swap')}
+$('loginTab').onclick=()=>mode(false);$('regTab').onclick=()=>mode(true);
+$('authForm').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const b=$('authBtn');b.classList.add('loading');$('error').textContent='';
+try{let d=await api(register?'/api/register':'/api/login',{method:'POST',body:JSON.stringify({username:$('username').value.trim(),password:$('password').value})});token=d.token;me=d.user;localStorage.setItem('nx_token',token);localStorage.setItem('nx_user',JSON.stringify(me));$('password').value='';await enter()}catch(x){$('error').textContent=x.message}finally{busy=false;b.classList.remove('loading')}};
+async function enter(){$('auth').classList.add('hidden');const sh=$('shell');sh.classList.remove('hidden');sh.classList.remove('view-in');void sh.offsetWidth;sh.classList.add('view-in');$('users').innerHTML=skUsers(5);paintMe();
+try{await Promise.all([loadUsers(),loadChats(),loadMe()]);setTab(chats.length?'chats':'users')}catch(e){toast(e.message);logoutLocal();return}
+if(timer)clearInterval(timer);timer=setInterval(()=>{if(document.hidden)return;tick++;if(selected)loadMessages(true).catch(()=>{});if(tick%8===0)loadUsers().catch(()=>{});if(tick%3===0)loadChats().catch(()=>{})},3000)}
+async function loadMe(){myProf=(await api('/api/profile/'+me.id)).profile;paintMe()}
+function paintMe(){const u=myProf||me;paint($('meAv'),u);$('meName').textContent=nm(u);$('meSub').textContent='@'+me.username}
+async function loadUsers(){if(usersLoadBusy)return;usersLoadBusy=true;try{const d=await api('/api/users'),sig=JSON.stringify(d.users);users=d.users;if(selected){const f=users.find(x=>x.id===selected.id);if(f){selected=f;headFill()}}if(sig!==usersSig){usersSig=sig;renderUsers()}}finally{usersLoadBusy=false}}
+async function loadChats(){if(chatsLoadBusy)return;chatsLoadBusy=true;try{const d=await api('/api/chats'),sig=JSON.stringify(d.chats);chats=[savedUser(),...d.chats];if(sig!==chatsSig){chatsSig=sig;if(tab==='chats')renderUsers()}}finally{chatsLoadBusy=false}}
+function setTab(t){tab=t;$('tabChats').classList.toggle('active',t==='chats');$('tabUsers').classList.toggle('active',t==='users');renderUsers()}
+$('tabChats').onclick=()=>setTab('chats');$('tabUsers').onclick=()=>setTab('users');
+function renderUsers(){const box=$('users'),q=$('q').value.trim().toLowerCase(),src=tab==='chats'?chats:users;box.innerHTML='';
+if(tab==='chats'&&!src.length)src.push(savedUser());if(!src.length){box.innerHTML='<div class="note">'+ic('chat')+'<b>Пока здесь пусто</b><span>Другие пользователи появятся после регистрации</span></div>';return}
+const list=src.filter(u=>(u.username+' '+(u.display_name||'')+' '+(contactPrefs[u.id]?.name||'')).toLowerCase().includes(q));
+if(!list.length){box.innerHTML='<div class="note"><b>Никого не найдено</b><span>Попробуй другое имя</span></div>';return}
+list.forEach(u=>{const el=h('button','person'+(selected&&selected.id===u.id?' active':''));const av=h('div','av');if(u.isSaved){av.textContent='★';av.style.background='var(--grad)'}else paint(av,u);const t=h('div','pt');const sub=u.isSaved?'Личные заметки и файлы':tab==='chats'?(u.last_sender===me.id?'Вы: ':'')+u.last_body:(u.status||'@'+u.username);t.append(h('b','',nm(u)),h('span','',sub));el.append(av,t);el.onclick=()=>openUser(u);box.append(el)})}
+$('q').oninput=renderUsers;
+function headFill(){$('chatName').textContent=nm(selected);$('chatSt').textContent=selected.isSaved?'Только вы':(selected.status||'@'+selected.username);if(selected.isSaved){$('peerAv').textContent='★';$('peerAv').style.background='var(--grad)'}else paint($('peerAv'),selected)}
+function openUser(u){messageLoadSeq++;selected=u;lastId=-1;$('empty').classList.add('hidden');const dl=$('dialog');dl.classList.remove('hidden','in');void dl.offsetWidth;dl.classList.add('in');$('shell').classList.add('chat-open');headFill();
+$('messages').innerHTML='<div class="sk-msg"></div><div class="sk-msg b"></div><div class="sk-msg"></div>';renderUsers();
+if(!(history.state&&history.state.chat))history.pushState({chat:1},'');
+loadMessages().catch(x=>toast(x.message));if(matchMedia('(hover:hover)').matches)$('message').focus()}
+function closeChat(){messageLoadSeq++;selected=null;$('dialog').classList.add('hidden');$('empty').classList.remove('hidden');$('shell').classList.remove('chat-open');renderUsers()}
+addEventListener('popstate',()=>{if(selected)closeChat()});
+$('back').onclick=()=>{if(history.state&&history.state.chat)history.back();else closeChat()};$('peerBtn').oncontextmenu=e=>{e.preventDefault();if(selected)contactMenu(selected)};$('peerBtn').ondblclick=()=>{if(selected)contactMenu(selected)};
+function fileSize(n){if(n<1024)return n+' Б';if(n<1048576)return (n/1024).toFixed(1)+' КБ';return (n/1048576).toFixed(1)+' МБ'}
+function mediaFetch(id){return fetch('/api/media/'+id,{headers:token?{Authorization:'Bearer '+token}:{}}).then(r=>{if(!r.ok)throw Error('Файл недоступен');return r.blob()})}
+function renderAttachment(msg,el){const a=msg.attachment;if(!a)return;if(a.kind==='image'){const img=h('img','media-preview');img.alt=a.filename||'Изображение';img.loading='lazy';img.classList.add('uploading');mediaFetch(a.id).then(b=>{img.src=URL.createObjectURL(b);img.classList.remove('uploading')}).catch(()=>img.alt='Изображение недоступно');el.append(img)}else if(a.kind==='video'){const v=h('video','media-video');v.controls=true;v.preload='metadata';v.classList.add('uploading');mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b);v.classList.remove('uploading')}).catch(()=>{});el.append(v)}else{const card=h('div','file-card');card.append(h('div','av','▤'));const info=h('div');const link=h('a','',a.filename||'Файл');link.href='#';link.onclick=async ev=>{ev.preventDefault();try{const blob=await mediaFetch(a.id),u=URL.createObjectURL(blob),dl=h('a');dl.href=u;dl.download=a.filename||'file';dl.click();setTimeout(()=>URL.revokeObjectURL(u),60000)}catch(e){toast(e.message)}};info.append(link,h('div','file-meta',fileSize(a.size||0)));card.append(info);el.append(card)}}
+async function loadMessages(silent=false){if(messageLoadBusy)return;const sel=selected;if(!sel)return;messageLoadBusy=true;
+ try{
+ const seq=++messageLoadSeq;
+ const d=await api('/api/messages/'+sel.id);if(!selected||selected.id!==sel.id||seq!==messageLoadSeq)return;
+ const box=$('messages'),ms=d.messages.filter(m=>!hiddenMessages.includes(String(m.id))),newest=ms.length?ms[ms.length-1].id:0,prev=lastId,bottom=box.scrollHeight-box.scrollTop-box.clientHeight<120;
+ // Initial load renders the history. Refreshes append only unseen IDs and update receipts.
+ if(prev<0||!silent){
+   box.innerHTML='';
+   if(!ms.length)box.innerHTML='<div class="note" style="margin:auto">'+ic('chat')+'<b>Здесь пока тихо</b><span>Напиши первое сообщение</span></div>';
+   ms.forEach(m=>{const own=m.sender_id===me.id,el=h('div','msg'+(own?' mine':''));el.dataset.messageId=String(m.id);if(m.client_id)el.dataset.clientId=m.client_id;if(m.body)el.append(h('div','t',m.body));renderAttachment(m,el);const tm=h('div','tm',fmt(m.created_at));if(own){const rc=h('span','receipt'+(m.read_at?' read':''),m.read_at?'✓✓':m.delivered_at?'✓✓':'✓');rc.title=m.read_at?'Прочитано':m.delivered_at?'Доставлено':'Отправлено';tm.append(rc)}el.append(tm);el.oncontextmenu=ev=>{ev.preventDefault();messageMenu(m,el)};el.onclick=ev=>{if(ev.detail===2)messageMenu(m,el)};box.append(el)});
+ }else{
+   const note=box.querySelector('.note');if(note&&ms.length)note.remove();
+   ms.forEach(m=>{const own=m.sender_id===me.id,key=String(m.id);let el=box.querySelector('.msg[data-message-id="'+key+'"]');
+     if(!el&&m.client_id)el=box.querySelector('.msg[data-client-id="'+m.client_id+'"]');
+     if(!el){el=h('div','msg'+(own?' mine':'')+' new');el.dataset.messageId=key;if(m.body)el.append(h('div','t',m.body));renderAttachment(m,el);const tm=h('div','tm',fmt(m.created_at));if(own){const rc=h('span','receipt'+(m.read_at?' read':''),m.read_at?'✓✓':m.delivered_at?'✓✓':'✓');rc.title=m.read_at?'Прочитано':m.delivered_at?'Доставлено':'Отправлено';tm.append(rc)}el.append(tm);el.oncontextmenu=ev=>{ev.preventDefault();messageMenu(m,el)};el.onclick=ev=>{if(ev.detail===2)messageMenu(m,el)};box.append(el)}
+     else {el.dataset.messageId=key;el.dataset.clientId=m.client_id||el.dataset.clientId;el.classList.remove('pending','failed');if(m.attachment&&!el.dataset.attachmentId){el.querySelector('.local-preview')?.remove();el.querySelector('.file-card')?.remove();renderAttachment(m,el);el.dataset.attachmentId=String(m.attachment.id)}const retry=el.querySelector('.retry');if(retry)retry.remove();const tm=el.querySelector('.tm');if(tm)tm.textContent=fmt(m.created_at);if(own){let rc=el.querySelector('.receipt');if(!rc){rc=h('span','receipt');tm.append(rc)}rc.classList.toggle('read',!!m.read_at);rc.textContent=m.read_at||m.delivered_at?'✓✓':'✓';rc.title=m.read_at?'Прочитано':m.delivered_at?'Доставлено':'Отправлено'}}
+   });
+ }
+ lastId=Math.max(lastId,newest);
+ // Mark read only when the loaded window contains unread incoming messages.
+ if(ms.some(m=>m.sender_id!==me.id&&!m.read_at)){try{await api('/api/messages/'+sel.id+'/read',{method:'POST'});if(!selected||selected.id!==sel.id||seq!==messageLoadSeq)return}catch(e){}}
+ if(prev<0||bottom)box.scrollTop=box.scrollHeight;
+ }finally{messageLoadBusy=false;if(selected&&selected.id!==sel.id)loadMessages(false).catch(()=>{})}
+}
+$('sendBtn').onmousedown=e=>e.preventDefault();
+async function sendPending(receiver,body,clientId,el){el.classList.remove('failed');el.classList.add('pending');const retry=el.querySelector('.retry');if(retry)retry.remove();try{await api('/api/messages',{method:'POST',body:JSON.stringify({receiver_id:receiver,body,client_id:clientId})});el.classList.remove('pending','failed');await loadMessages(true);loadChats().catch(()=>{})}catch(err){el.classList.remove('pending');el.classList.add('failed');const tm=el.querySelector('.tm');if(tm)tm.textContent='Не отправлено ';let rb=el.querySelector('.retry');if(!rb){rb=h('button','retry','Повторить');rb.type='button';rb.onclick=()=>sendPending(receiver,body,clientId,el);el.append(rb)}toast(err.message)}}
+$('sendForm').onsubmit=e=>{e.preventDefault();if(!selected)return;const input=$('message'),body=input.value.trim(),receiver=selected.id;if(!body)return;input.value='';const b=$('sendBtn');b.classList.remove('pop');void b.offsetWidth;b.classList.add('pop');const clientId=cid(),box=$('messages'),el=h('div','msg mine pending');el.dataset.clientId=clientId;el.append(h('div','t',body));el.append(h('div','tm','Отправляется…'));box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight;sendPending(receiver,body,clientId,el)};
+$('fileBtn').onclick=()=>selected&&$('fileInput').click();
+async function uploadMedia(file,receiver,clientId,el){el.classList.remove('failed');el.classList.add('pending','uploading');const retry=el.querySelector('.retry');if(retry)retry.remove();const tm=el.querySelector('.tm');if(tm)tm.textContent='Загрузка '+fileSize(file.size)+'…';try{const fd=new FormData();fd.append('file',file);fd.append('receiver_id',String(receiver));fd.append('client_id',clientId);const d=await new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open('POST','/api/media/send');if(token)xhr.setRequestHeader('Authorization','Bearer '+token);xhr.upload.onprogress=ev=>{if(ev.lengthComputable&&tm)tm.textContent='Загрузка '+Math.round(ev.loaded/ev.total*100)+'%'};xhr.onload=()=>{let data={};try{data=JSON.parse(xhr.responseText)}catch{}if(xhr.status>=200&&xhr.status<300)resolve(data);else reject(Error(data.error||'Не удалось загрузить файл'))};xhr.onerror=()=>reject(Error('Нет соединения с сервером'));xhr.send(fd)});el.classList.remove('pending','uploading');el.dataset.messageId=String(d.message.id);if(tm)tm.textContent=fmt(d.message.created_at);await loadMessages(true);loadChats().catch(()=>{})}catch(err){el.classList.remove('pending','uploading');el.classList.add('failed');if(tm)tm.textContent='Ошибка загрузки';let rb=el.querySelector('.retry');if(!rb){rb=h('button','retry','Повторить');rb.onclick=()=>uploadMedia(file,receiver,clientId,el);el.append(rb)}toast(err.message)}}
+$('fileInput').onchange=e=>{const file=e.target.files&&e.target.files[0];e.target.value='';if(!file||!selected)return;const receiver=selected.id,box=$('messages'),el=h('div','msg mine pending uploading'),clientId=cid();el.dataset.clientId=clientId;if(file.type.startsWith('image/')){const im=h('img','media-preview local-preview');im.src=URL.createObjectURL(file);el.append(im)}else if(file.type.startsWith('video/')){const vv=h('video','media-video local-preview');vv.src=URL.createObjectURL(file);vv.controls=true;el.append(vv)}else{const card=h('div','file-card');card.append(h('div','av','▤'),h('div','',file.name));el.append(card)}el.append(h('div','tm','Загрузка '+fileSize(file.size)+'…'));box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight;uploadMedia(file,receiver,clientId,el)};
+
+/* profile */
+function closeProf(){$('prof').classList.add('hidden')}
+$('profBg').onclick=closeProf;$('profX').onclick=closeProf;addEventListener('keydown',e=>{if(e.key==='Escape')closeProf()});
+$('peerBtn').onclick=()=>selected&&!selected.isSaved&&openProfile(selected.id);
+$('savedOpen').onclick=()=>openUser(savedUser());$('meBtn').onclick=()=>openProfile(me.id);
+async function openProfile(id){const sh=$('prof');sh.classList.remove('hidden');$('profForm').classList.add('hidden');$('profBody').innerHTML='<div class="pbody"><div class="av xl sk"></div><h2 class="sk">&nbsp;</h2></div>';
+try{showProf((await api('/api/profile/'+id)).profile)}catch(x){closeProf();toast(x.message)}}
+function row(l,v){const r=h('div','row');r.append(h('small','',l),h('div','',v));return r}
+function showProf(u){curProf=u;const own=u.id===me.id,b=$('profBody');b.innerHTML='';$('profForm').classList.add('hidden');
+const w=h('div','pbody'),av=h('div','av xl');paint(av,u);w.append(av,h('h2','',nm(u)),h('div','muted','@'+u.username),h('div','pill'+(u.status?'':' dim'),u.status||'Статус не указан'));
+const c=h('div','pcard'),d=new Date(String(u.created_at).replace(' ','T')+'Z');
+c.append(row('О себе',u.bio||'Пока ничего не написано'),row('В ZERO с',isNaN(d)?'—':d.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'})));w.append(c);
+const bt=h('button','btn primary');
+if(own){bt.innerHTML=ic('edit')+' ';bt.append('Редактировать профиль');bt.onclick=editProf}else{bt.append('Написать сообщение');bt.onclick=()=>{closeProf();if(!selected||selected.id!==u.id)openUser(users.find(x=>x.id===u.id)||u)}}
+w.append(bt);b.append(w)}
+function editProf(){$('pfName').value=curProf.display_name||'';$('pfStatus').value=curProf.status||'';$('pfBio').value=curProf.bio||'';$('profBody').innerHTML='';$('profForm').classList.remove('hidden')}
+$('pfCancel').onclick=()=>showProf(curProf);
+$('profForm').onsubmit=async e=>{e.preventDefault();const b=$('pfSave');b.classList.add('loading');
+try{const d=await api('/api/me',{method:'PUT',body:JSON.stringify({display_name:$('pfName').value,status:$('pfStatus').value,bio:$('pfBio').value})});myProf=d.profile;paintMe();showProf(d.profile);toast('Профиль сохранён')}catch(x){toast(x.message)}finally{b.classList.remove('loading')}};
+function logoutLocal(){token='';me=null;myProf=null;selected=null;users=[];usersSig='';chats=[];chatsSig='';localStorage.removeItem('nx_token');localStorage.removeItem('nx_user');if(timer)clearInterval(timer);closeProf();$('q').value='';$('dialog').classList.add('hidden');$('empty').classList.remove('hidden');$('shell').classList.remove('chat-open');$('shell').classList.add('hidden');const a=$('auth');a.classList.remove('hidden','view-in');void a.offsetWidth;a.classList.add('view-in')}
+$('logout').onclick=async()=>{try{await api('/api/logout',{method:'POST'})}catch(e){}logoutLocal()};
+if(token&&me)enter();
+</script></body></html>"""
+
+def db():
+    if "db" not in g:
+        if PG:
+            g.db = PGConn()
+        else:
+            g.db = sqlite3.connect(DB_PATH, timeout=30)
+            g.db.row_factory = sqlite3.Row
+            # Stability settings: wait for locks, enforce relations, and reduce
+            # write contention when multiple requests use the same SQLite file.
+            g.db.execute("PRAGMA foreign_keys=ON")
+            g.db.execute("PRAGMA busy_timeout=30000")
+            g.db.execute("PRAGMA journal_mode=WAL")
+            g.db.execute("PRAGMA synchronous=NORMAL")
+    return g.db
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
+
+@app.teardown_appcontext
+def close_db(error):
+    conn = g.pop("db", None)
+    if conn is not None:
+        conn.close()
+
+def init_pg():
+    TS = "to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')"
+    conn = psycopg2.connect(DATABASE_URL, connect_timeout=15)
+    cur = conn.cursor()
+    cur.execute("SELECT pg_advisory_xact_lock(7342)")  # воркеры не мешают друг другу
+    cur.execute("""CREATE TABLE IF NOT EXISTS users(
+      id SERIAL PRIMARY KEY, username TEXT NOT NULL, password_hash TEXT NOT NULL,
+      token TEXT UNIQUE, created_at TEXT NOT NULL DEFAULT %s,
+      display_name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '')""" % TS)
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_username_ci ON users(LOWER(username))")
+    cur.execute("""CREATE TABLE IF NOT EXISTS messages(
+      id SERIAL PRIMARY KEY,
+      sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      receiver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT %s)""" % TS)
+    # --- миграции (безопасно запускать повторно) ---
+    for col in ("client_id", "delivered_at", "read_at"):
+        cur.execute("ALTER TABLE messages ADD COLUMN IF NOT EXISTS %s TEXT" % col)
+    cur.execute("""CREATE TABLE IF NOT EXISTS attachments(
+      id SERIAL PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, filename TEXT NOT NULL,
+      mime TEXT NOT NULL, size BIGINT NOT NULL, storage_name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT %s)""" % TS)
+    cur.execute("CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id)")
+    cur.execute("""CREATE TABLE IF NOT EXISTS sessions(
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT %s)""" % TS)
+    cur.execute("CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS messages_pair ON messages(sender_id, receiver_id, id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS messages_recv ON messages(receiver_id, sender_id, id)")
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_client ON messages(sender_id, client_id) WHERE client_id IS NOT NULL")
+    cur.execute("INSERT INTO sessions(token,user_id) SELECT token,id FROM users WHERE token IS NOT NULL ON CONFLICT DO NOTHING")
+    conn.commit()
+    conn.close()
+
+def init_db():
+    if PG:
+        return init_pg()
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.executescript("""
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS users(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL, token TEXT UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS messages(
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      receiver_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    """)
+    # Профили: добавляем колонки к существующей таблице, данные не теряются
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(users)")}
+    for name in ("display_name", "status", "bio"):
+        if name not in cols:
+            try:
+                conn.execute("ALTER TABLE users ADD COLUMN %s TEXT NOT NULL DEFAULT ''" % name)
+            except sqlite3.OperationalError:
+                pass  # другой воркер уже добавил колонку
+    mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+    for name in ("client_id", "delivered_at", "read_at"):
+        if name not in mcols:
+            try:
+                conn.execute("ALTER TABLE messages ADD COLUMN %s TEXT" % name)
+            except sqlite3.OperationalError:
+                pass
+    conn.commit()
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS sessions(
+      token TEXT PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS attachments(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+      owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, filename TEXT NOT NULL,
+      mime TEXT NOT NULL, size INTEGER NOT NULL, storage_name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
+    CREATE INDEX IF NOT EXISTS messages_pair ON messages(sender_id, receiver_id, id);
+    CREATE INDEX IF NOT EXISTS messages_recv ON messages(receiver_id, sender_id, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS messages_client ON messages(sender_id, client_id) WHERE client_id IS NOT NULL;
+    INSERT OR IGNORE INTO sessions(token,user_id) SELECT token,id FROM users WHERE token IS NOT NULL;
+    """)
+    conn.commit()
+    conn.close()
+
+# Инициализация БД при импорте модуля — работает и с `gunicorn app:app`, и с `python app.py`
+init_db()
+
+import time
+import threading
+from collections import deque
+from werkzeug.exceptions import HTTPException
+
+_rl = {}
+_rl_lock = threading.Lock()
+
+def rate_ok(key, limit, window):
+    """Ограничение частоты (в памяти одного воркера): не больше limit запросов за window секунд."""
+    now = time.monotonic()
+    with _rl_lock:
+        q = _rl.get(key)
+        if q is None:
+            q = _rl[key] = deque()
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(q) >= limit:
+            return False
+        q.append(now)
+        if len(_rl) > 5000:
+            for k in [k for k, v in _rl.items() if not v or now - v[-1] > 600]:
+                del _rl[k]
+        return True
+
+def client_ip():
+    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return xff or request.remote_addr or "?"
+
+TOO_MANY = ("Слишком часто, подожди немного", 429)
+
+def create_session(user_id):
+    token = secrets.token_urlsafe(32)
+    db().execute("INSERT INTO sessions(token,user_id) VALUES(?,?)", (token, user_id))
+    # храним не больше 10 последних входов на пользователя
+    db().execute("""DELETE FROM sessions WHERE user_id=? AND token!=? AND token NOT IN
+      (SELECT token FROM sessions WHERE user_id=? ORDER BY created_at DESC, token LIMIT 10)""",
+      (user_id, token, user_id))
+    return token
+
+@app.errorhandler(Exception)
+def on_error(e):
+    if isinstance(e, HTTPException):
+        if request.path.startswith("/api/"):
+            return jsonify(error=e.description or "Ошибка"), e.code
+        return e
+    app.logger.exception("Необработанная ошибка")
+    conn = g.get("db")
+    if conn is not None:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    return jsonify(error="Ошибка сервера, попробуй ещё раз"), 500
+
+def auth_required(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        header = request.headers.get("Authorization", "")
+        token = header[7:] if header.startswith("Bearer ") else ""
+        user = None
+        if token:
+            user = db().execute("SELECT u.id,u.username FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=?", (token,)).fetchone()
+        if not user:
+            return jsonify(error="Войди в аккаунт заново"), 401
+        g.user = user
+        g.token = token
+        return fn(*args, **kwargs)
+    return wrapped
+
+@app.get("/api/health")
+def health():
+    """Basic service/database health check for deployment monitoring."""
+    try:
+        db().execute("SELECT 1").fetchone()
+        return jsonify(status="ok", database="ok"), 200
+    except Exception:
+        app.logger.exception("Health check database failure")
+        return jsonify(status="error", database="error"), 503
+
+@app.get("/")
+def home():
+    return PAGE, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache"}
+
+@app.post("/api/register")
+def register():
+    data=request.get_json(silent=True) or {}
+    username=str(data.get("username","")).strip()
+    password=str(data.get("password",""))
+    if not 3<=len(username)<=20 or not username.replace("_","").isalnum():
+        return jsonify(error="Имя: 3–20 символов, буквы, цифры и _"),400
+    if len(password)<6:
+        return jsonify(error="Пароль должен быть не короче 6 символов"),400
+    if not rate_ok("reg:"+client_ip(),10,60):
+        return jsonify(error=TOO_MANY[0]),TOO_MANY[1]
+    try:
+        sql="INSERT INTO users(username,password_hash) VALUES(?,?)"
+        if PG:
+            cur=db().execute(sql+" RETURNING id",(username,generate_password_hash(password)))
+            new_id=cur.fetchone()["id"]
+        else:
+            cur=db().execute(sql,(username,generate_password_hash(password)))
+            new_id=cur.lastrowid
+        token=create_session(new_id)
+        db().commit()
+        return jsonify(token=token,user={"id":new_id,"username":username})
+    except DB_ERRORS:
+        db().rollback()
+        return jsonify(error="Это имя уже занято"),409
+
+@app.post("/api/login")
+def login():
+    data=request.get_json(silent=True) or {}
+    username=str(data.get("username","")).strip()
+    password=str(data.get("password",""))
+    if not rate_ok("login:"+client_ip(),10,60):
+        return jsonify(error=TOO_MANY[0]),TOO_MANY[1]
+    where="LOWER(username)=LOWER(?)" if PG else "username=?"
+    user=db().execute("SELECT * FROM users WHERE "+where,(username,)).fetchone()
+    if not user or not check_password_hash(user["password_hash"],password):
+        return jsonify(error="Неверное имя или пароль"),401
+    token=create_session(user["id"])
+    db().commit()
+    return jsonify(token=token,user={"id":user["id"],"username":user["username"]})
+
+@app.post("/api/logout")
+@auth_required
+def logout():
+    db().execute("DELETE FROM sessions WHERE token=?",(g.token,));db().commit()
+    return jsonify(ok=True)
+
+@app.get("/api/users")
+@auth_required
+def users():
+    rows=db().execute("SELECT id,username,display_name,status FROM users WHERE id!=? ORDER BY id DESC LIMIT 200",(g.user["id"],)).fetchall()
+    return jsonify(users=[dict(r) for r in rows])
+
+@app.get("/api/chats")
+@auth_required
+def chats():
+    uid=g.user["id"]
+    rows=db().execute("""SELECT u.id,u.username,u.display_name,u.status,m.body AS last_body,m.sender_id AS last_sender,m.created_at AS last_at
+      FROM messages m JOIN users u ON u.id=CASE WHEN m.sender_id=? THEN m.receiver_id ELSE m.sender_id END
+      WHERE m.id IN (SELECT MAX(id) FROM messages WHERE (sender_id=? OR receiver_id=?) AND NOT (sender_id=? AND receiver_id=?)
+        GROUP BY CASE WHEN sender_id=? THEN receiver_id ELSE sender_id END)
+      ORDER BY m.id DESC LIMIT 200""",(uid,uid,uid,uid,uid,uid)).fetchall()
+    return jsonify(chats=[dict(r) for r in rows])
+
+PROFILE_SQL="SELECT id,username,display_name,status,bio,created_at FROM users WHERE id=?"
+
+@app.get("/api/profile/<int:uid>")
+@auth_required
+def get_profile(uid):
+    row=db().execute(PROFILE_SQL,(uid,)).fetchone()
+    if not row:
+        return jsonify(error="Пользователь не найден"),404
+    return jsonify(profile=dict(row))
+
+@app.put("/api/me")
+@auth_required
+def update_me():
+    data=request.get_json(silent=True) or {}
+    display_name=" ".join(str(data.get("display_name","")).split())
+    status=" ".join(str(data.get("status","")).split())
+    bio=str(data.get("bio","")).strip()
+    if len(display_name)>32:
+        return jsonify(error="Имя: не более 32 символов"),400
+    if len(status)>60:
+        return jsonify(error="Статус: не более 60 символов"),400
+    if len(bio)>300:
+        return jsonify(error="О себе: не более 300 символов"),400
+    db().execute("UPDATE users SET display_name=?,status=?,bio=? WHERE id=?",(display_name,status,bio,g.user["id"]))
+    db().commit()
+    row=db().execute(PROFILE_SQL,(g.user["id"],)).fetchone()
+    return jsonify(profile=dict(row))
+
+@app.get("/api/messages/<int:other_id>")
+@auth_required
+def get_messages(other_id):
+    uid=g.user["id"]
+    if other_id!=uid and not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
+        return jsonify(error="Пользователь не найден"),404
+    # Fetching a conversation on the recipient's device confirms delivery.
+    db().execute("UPDATE messages SET delivered_at=COALESCE(delivered_at,CAST(CURRENT_TIMESTAMP AS TEXT)) WHERE sender_id=? AND receiver_id=? AND delivered_at IS NULL",(other_id,uid))
+    db().commit()
+    rows=db().execute("""SELECT id,sender_id,receiver_id,body,created_at,client_id,delivered_at,read_at FROM messages
+      WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)
+      ORDER BY id DESC LIMIT 100""",(uid,other_id,other_id,uid)).fetchall()
+    out=[dict(r) for r in reversed(rows)]
+    if out:
+        ids=[int(m["id"]) for m in out]
+        marks=','.join('?' for _ in ids)
+        ats=db().execute("SELECT id,message_id,filename,mime,size,kind FROM attachments WHERE message_id IN ("+marks+")",ids).fetchall()
+        bymsg={int(a["message_id"]):dict(a) for a in ats}
+        for m in out:m["attachment"]=bymsg.get(int(m["id"]))
+    return jsonify(messages=out)
+
+@app.post("/api/messages/<int:other_id>/read")
+@auth_required
+def mark_messages_read(other_id):
+    uid=g.user["id"]
+    if other_id!=uid and not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
+        return jsonify(error="Пользователь не найден"),404
+    # Mark incoming messages delivered and read when the receiver opens this chat.
+    db().execute("UPDATE messages SET read_at=COALESCE(read_at,CAST(CURRENT_TIMESTAMP AS TEXT)) WHERE sender_id=? AND receiver_id=? AND read_at IS NULL",(other_id,uid))
+    db().commit()
+    return jsonify(ok=True)
+
+@app.post("/api/media/send")
+@auth_required
+def send_media():
+    f=request.files.get("file")
+    if not f or not f.filename:
+        return jsonify(error="Файл не выбран"),400
+    receiver_raw=request.form.get("receiver_id","")
+    try: receiver=int(receiver_raw)
+    except (TypeError,ValueError): return jsonify(error="Некорректный собеседник"),400
+    uid=g.user["id"]
+    if not db().execute("SELECT id FROM users WHERE id=?",(receiver,)).fetchone():
+        return jsonify(error="Пользователь не найден"),404
+    if not rate_ok("upload:%s"%uid,10,60):return jsonify(error=TOO_MANY[0]),TOO_MANY[1]
+    # Read at most the configured limit + one byte; never trust declared MIME alone.
+    raw=f.stream.read(MAX_MEDIA_BYTES+1)
+    if len(raw)>MAX_MEDIA_BYTES:return jsonify(error="Файл больше 25 МБ"),413
+    mime=(f.mimetype or mimetypes.guess_type(f.filename)[0] or "application/octet-stream").lower()
+    if mime not in ALLOWED_MEDIA:return jsonify(error="Этот тип файла не поддерживается"),415
+    # Validate file signatures, not just the browser-provided MIME type.
+    signatures={
+        "image/jpeg":raw.startswith(b"\xff\xd8\xff"),
+        "image/png":raw.startswith(b"\x89PNG\r\n\x1a\n"),
+        "image/webp":len(raw)>=12 and raw[:4]==b"RIFF" and raw[8:12]==b"WEBP",
+        "image/gif":raw.startswith((b"GIF87a",b"GIF89a")),
+        "video/mp4":len(raw)>=12 and raw[4:8]==b"ftyp",
+        "video/webm":raw.startswith(b"\x1a\x45\xdf\xa3"),
+        "application/pdf":raw.startswith(b"%PDF-"),
+        "application/zip":raw.startswith(b"PK\x03\x04"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document":raw.startswith(b"PK\x03\x04"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":raw.startswith(b"PK\x03\x04"),
+        "text/plain":b"\x00" not in raw[:8192],
+    }
+    if not signatures.get(mime,False):return jsonify(error="Файл не прошёл проверку формата"),415
+    filename=os.path.basename(f.filename.replace("\\","/"))[:180] or "file"
+    canonical_ext={"image/jpeg":".jpg","image/png":".png","image/webp":".webp","image/gif":".gif","video/mp4":".mp4","video/webm":".webm","application/pdf":".pdf","text/plain":".txt","application/zip":".zip","application/vnd.openxmlformats-officedocument.wordprocessingml.document":".docx","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":".xlsx"}
+    ext=canonical_ext.get(mime,".bin")
+    stem=os.path.splitext(filename)[0][:150] or "file"
+    filename=stem+ext
+    client_id=str(request.form.get("client_id","")).strip() or None
+    if client_id and len(client_id)>64:return jsonify(error="Некорректный ID"),400
+    if client_id:
+        old=db().execute("SELECT id,sender_id,receiver_id,body,created_at,client_id,delivered_at,read_at FROM messages WHERE sender_id=? AND client_id=?",(uid,client_id)).fetchone()
+        if old:
+            at=db().execute("SELECT id,message_id,filename,mime,size,kind FROM attachments WHERE message_id=?",(old["id"],)).fetchone()
+            return jsonify(ok=True,duplicate=True,message={**dict(old),"attachment":dict(at) if at else None}),200
+    storage=uuid.uuid4().hex+os.path.splitext(filename)[1].lower()[:10]
+    path=os.path.join(UPLOAD_DIR,storage)
+    try:
+        with open(path,"xb") as out:out.write(raw)
+        kind="image" if mime.startswith("image/") else "video" if mime.startswith("video/") else "file"
+        body=str(request.form.get("caption","")).strip()[:2000]
+        if PG:
+            row=db().execute("INSERT INTO messages(sender_id,receiver_id,body,client_id) VALUES(?,?,?,?) RETURNING id,created_at",(uid,receiver,body,client_id)).fetchone()
+            mid=row["id"]
+            att=db().execute("INSERT INTO attachments(message_id,owner_id,filename,mime,size,storage_name,kind) VALUES(?,?,?,?,?,?,?) RETURNING id",(mid,uid,filename,mime,len(raw),storage,kind)).fetchone()
+            aid=att["id"]
+        else:
+            cur=db().execute("INSERT INTO messages(sender_id,receiver_id,body,client_id) VALUES(?,?,?,?)",(uid,receiver,body,client_id))
+            mid=cur.lastrowid
+            cur=db().execute("INSERT INTO attachments(message_id,owner_id,filename,mime,size,storage_name,kind) VALUES(?,?,?,?,?,?,?)",(mid,uid,filename,mime,len(raw),storage,kind))
+            aid=cur.lastrowid
+            row=db().execute("SELECT id,created_at FROM messages WHERE id=?",(mid,)).fetchone()
+        db().commit()
+    except Exception:
+        db().rollback()
+        # If two retries raced with the same client_id, return the first committed message.
+        raced=None
+        if client_id:
+            try:raced=db().execute("SELECT id,sender_id,receiver_id,body,created_at,client_id,delivered_at,read_at FROM messages WHERE sender_id=? AND client_id=?",(uid,client_id)).fetchone()
+            except Exception:db().rollback()
+        try:os.remove(path)
+        except OSError:pass
+        if raced:
+            at=db().execute("SELECT id,message_id,filename,mime,size,kind FROM attachments WHERE message_id=?",(raced["id"],)).fetchone()
+            return jsonify(ok=True,duplicate=True,message={**dict(raced),"attachment":dict(at) if at else None}),200
+        app.logger.exception("Media upload failed")
+        return jsonify(error="Не удалось сохранить файл"),500
+    msg={"id":mid,"sender_id":uid,"receiver_id":receiver,"body":body,"created_at":row["created_at"],"client_id":client_id,"delivered_at":None,"read_at":None,"attachment":{"id":aid,"message_id":mid,"filename":filename,"mime":mime,"size":len(raw),"kind":kind}}
+    return jsonify(ok=True,message=msg),201
+
+@app.get("/api/media/<int:attachment_id>")
+@auth_required
+def get_media(attachment_id):
+    row=db().execute("SELECT a.storage_name,a.filename,a.mime,m.sender_id,m.receiver_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE a.id=?",(attachment_id,)).fetchone()
+    uid=g.user["id"]
+    if not row or uid not in (row["sender_id"],row["receiver_id"]):return jsonify(error="Файл не найден"),404
+    path=os.path.join(UPLOAD_DIR,row["storage_name"])
+    if not os.path.isfile(path):return jsonify(error="Файл отсутствует в хранилище"),404
+    return send_file(path,mimetype=row["mime"],as_attachment=(not row["mime"].startswith(("image/","video/"))),download_name=row["filename"],conditional=True)
+
+@app.post("/api/messages")
+@auth_required
+def send_message():
+    data=request.get_json(silent=True) or {}
+    receiver=data.get("receiver_id");body=str(data.get("body","")).strip()
+    client_id=data.get("client_id")
+    if client_id is not None:
+        client_id=str(client_id).strip()
+        if not 1<=len(client_id)<=64:
+            return jsonify(error="Некорректный идентификатор сообщения"),400
+    if not isinstance(receiver,int) or isinstance(receiver,bool):
+        return jsonify(error="Некорректный собеседник"),400
+    if not body or len(body)>2000:
+        return jsonify(error="Сообщение должно быть от 1 до 2000 символов"),400
+    uid=g.user["id"]
+    def existing():
+        return db().execute("SELECT id,sender_id,receiver_id,body,created_at,client_id,delivered_at,read_at FROM messages WHERE sender_id=? AND client_id=?",(uid,client_id)).fetchone()
+    if client_id:
+        row=existing()
+        if row:  # повторная отправка того же сообщения — дубликат не создаём
+            return jsonify(ok=True,message=dict(row),duplicate=True),200
+    if not rate_ok("msg:%s"%uid,30,10):
+        return jsonify(error=TOO_MANY[0]),TOO_MANY[1]
+    if not db().execute("SELECT id FROM users WHERE id=?",(receiver,)).fetchone():
+        return jsonify(error="Пользователь не найден"),404
+    sql="INSERT INTO messages(sender_id,receiver_id,body,client_id) VALUES(?,?,?,?)"
+    try:
+        if PG:
+            row=db().execute(sql+" RETURNING id,created_at",(uid,receiver,body,client_id)).fetchone()
+        else:
+            cur=db().execute(sql,(uid,receiver,body,client_id))
+            row=db().execute("SELECT id,created_at FROM messages WHERE id=?",(cur.lastrowid,)).fetchone()
+        db().commit()
+    except DB_ERRORS:
+        db().rollback()
+        row2=existing() if client_id else None
+        if row2:
+            return jsonify(ok=True,message=dict(row2),duplicate=True),200
+        return jsonify(error="Не удалось сохранить сообщение"),409
+    msg={"id":row["id"],"sender_id":uid,"receiver_id":receiver,"body":body,"created_at":row["created_at"],
+         "client_id":client_id,"delivered_at":None,"read_at":None}
+    return jsonify(ok=True,message=msg),201
+
+
+@app.patch("/api/messages/<int:message_id>")
+@auth_required
+def edit_message(message_id):
+    data=request.get_json(silent=True) or {}
+    body=str(data.get("body", "")).strip()
+    if not body or len(body)>2000:return jsonify(error="Сообщение должно быть от 1 до 2000 символов"),400
+    uid=g.user["id"]
+    row=db().execute("SELECT id,sender_id FROM messages WHERE id=?",(message_id,)).fetchone()
+    if not row:return jsonify(error="Сообщение не найдено"),404
+    if row["sender_id"]!=uid:return jsonify(error="Можно редактировать только свои сообщения"),403
+    db().execute("UPDATE messages SET body=? WHERE id=? AND sender_id=?",(body,message_id,uid));db().commit()
+    return jsonify(ok=True)
+
+@app.delete("/api/messages/<int:message_id>")
+@auth_required
+def delete_message(message_id):
+    uid=g.user["id"]
+    row=db().execute("SELECT id,sender_id FROM messages WHERE id=?",(message_id,)).fetchone()
+    if not row:return jsonify(error="Сообщение не найдено"),404
+    if row["sender_id"]!=uid:return jsonify(error="Удалять у всех можно только свои сообщения"),403
+    at=db().execute("SELECT storage_name FROM attachments WHERE message_id=?",(message_id,)).fetchall()
+    db().execute("DELETE FROM attachments WHERE message_id=?",(message_id,))
+    db().execute("DELETE FROM messages WHERE id=? AND sender_id=?",(message_id,uid));db().commit()
+    for a in at:
+        try:os.remove(os.path.join(UPLOAD_DIR,a["storage_name"]))
+        except OSError:pass
+    return jsonify(ok=True)
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0",port=5000,debug=False)
