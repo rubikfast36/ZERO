@@ -55,7 +55,7 @@ app = Flask(__name__)
 PAGE = r"""<!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0a10"><title>ZERO</title>
+<meta name="theme-color" content="#0a0a10"><title>ZERO v0.3</title>
 <style>
 :root{color-scheme:dark;--bg:#0a0a10;--s1:#12121a;--s2:#1a1a25;--s3:#242433;--line:#272736;--tx:#f3f3f9;--mu:#8e90a6;--v:#8b5cf6;--grad:linear-gradient(135deg,#7c3aed,#5b7cfa);--r:14px;--rl:22px}
 *{box-sizing:border-box}
@@ -111,6 +111,12 @@ label{display:block;font-size:12px;color:var(--mu);margin:16px 0 7px}
 .av{width:44px;height:44px;border-radius:15px;display:grid;place-items:center;font-weight:700;font-size:18px;color:#fff;flex:none;background:var(--s3)}
 .av.xl{width:104px;height:104px;border-radius:34px;font-size:44px;border:4px solid var(--s2);margin:-52px auto 0;position:relative;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 .me{display:flex;align-items:center;gap:6px;padding:10px;border-top:1px solid var(--line);padding-bottom:max(10px,env(safe-area-inset-bottom))}
+.version{font-size:10px;letter-spacing:.6px;color:var(--mu);text-align:center;padding:4px 8px 8px;opacity:.75}
+.saved-card{border:1px solid rgba(139,92,246,.35);background:linear-gradient(135deg,rgba(124,58,237,.18),rgba(91,124,250,.10));border-radius:18px;padding:18px;max-width:420px;margin:0 auto}
+.saved-card .saved-icon{width:62px;height:62px;border-radius:20px;margin:0 auto 12px;display:grid;place-items:center;background:var(--grad);color:white;font-size:26px}
+.saved-card h3{margin:0 0 6px;font-size:20px}
+.saved-card p{color:var(--mu);margin:0 0 14px;font-size:14px}
+.saved-open{border:0;border-radius:12px;padding:11px 16px;color:#fff;background:var(--grad);font-weight:700}
 .me-btn{flex:1;min-width:0;display:flex;align-items:center;gap:12px;border:0;background:none;text-align:left;padding:6px;border-radius:var(--r)}
 .me-btn .av{width:40px;height:40px;font-size:16px;border-radius:13px}
 .note{text-align:center;color:var(--mu);padding:32px 18px;font-size:13px;animation:up .3s ease both}.note b{display:block;color:var(--tx);font-size:15px;margin:10px 0 4px}.note span{display:block}.note .ic{width:36px;height:36px;color:var(--v)}
@@ -164,7 +170,7 @@ label{display:block;font-size:12px;color:var(--mu);margin:16px 0 7px}
 <div class="card"><div id="tabs" class="tabs" data-mode="login"><i class="ind"></i><button type="button" id="loginTab" class="tab active">Вход</button><button type="button" id="regTab" class="tab">Регистрация</button></div>
 <form id="authForm"><label for="username">Имя пользователя</label><input id="username" minlength="3" maxlength="20" placeholder="Например, player_01" autocomplete="username" autocapitalize="none" required>
 <label for="password">Пароль</label><input id="password" type="password" minlength="6" placeholder="Минимум 6 символов" autocomplete="current-password" required>
-<button id="authBtn" class="btn primary"><span>Войти</span></button><div id="error" class="err" role="alert"></div></form></div>
+<button id="authBtn" class="btn primary"><span>Войти</span></button><div id="error" class="err" role="alert"></div></form></div><div class="version">ZERO v0.3</div>
 </div></section>
 
 <div id="shell" class="shell hidden">
@@ -173,10 +179,10 @@ label{display:block;font-size:12px;color:var(--mu);margin:16px 0 7px}
 <div class="search"><svg class="ic"><use href="#i-search"/></svg><input id="q" placeholder="Поиск людей" autocomplete="off"></div>
 <div class="ptabs"><button type="button" id="tabChats" class="ptab active">Чаты</button><button type="button" id="tabUsers" class="ptab">Люди</button></div><div id="users" class="users"></div>
 <div class="me"><button id="meBtn" class="me-btn"><div id="meAv" class="av"></div><div class="pt"><b id="meName"></b><span id="meSub"></span></div></button>
-<button id="logout" class="icon-btn" aria-label="Выйти"><svg class="ic"><use href="#i-logout"/></svg></button></div>
+<button id="logout" class="icon-btn" aria-label="Выйти"><svg class="ic"><use href="#i-logout"/></svg></button></div><div class="version">ZERO v0.3</div>
 </aside>
 <main class="main">
-<div id="empty" class="empty"><div class="logo lg"><svg class="ic"><use href="#i-chat"/></svg></div><h3>Выбери собеседника</h3><div class="muted">Твои диалоги появятся здесь</div></div>
+<div id="empty" class="empty"><div class="saved-card"><div class="saved-icon">★</div><h3>Сохранённое</h3><p>Твоё личное пространство для сообщений, заметок, фотографий и файлов.</p><button class="saved-open" id="savedOpen" type="button">Открыть сохранённое</button></div></div>
 <section id="dialog" class="dialog hidden">
 <div class="dhead"><button id="back" class="icon-btn back" aria-label="Назад"><svg class="ic"><use href="#i-back"/></svg></button>
 <button id="peerBtn" class="peer"><div id="peerAv" class="av"></div><div class="pt"><b id="chatName"></b><span id="chatSt"></span></div></button></div>
@@ -199,7 +205,8 @@ const $=id=>document.getElementById(id);
 const ic=n=>'<svg class="ic"><use href="#i-'+n+'"/></svg>';
 let token=localStorage.getItem('nx_token')||'',me=JSON.parse(localStorage.getItem('nx_user')||'null'),myProf=null,selected=null,register=false,lastId=-1,timer=null,tick=0,users=[],usersSig='',busy=false,curProf=null,tt=null,tab='chats',chats=[],chatsSig='';
 let messageLoadSeq=0,messageLoadBusy=false,usersLoadBusy=false,chatsLoadBusy=false;
-const nm=u=>u.display_name||u.username;
+const nm=u=>u.isSaved?'Сохранённое':(u.display_name||u.username);
+const savedUser=()=>({id:me.id,username:me.username,display_name:'Сохранённое',status:'Личное хранилище',isSaved:true,last_body:'Личные заметки и файлы'});
 const cid=()=>(window.crypto&&crypto.randomUUID)?crypto.randomUUID():Date.now()+'-'+Math.random().toString(36).slice(2);
 function h(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e}
 function hue(s){let v=0;for(const c of s)v=(v*31+c.charCodeAt(0))%360;return v}
@@ -219,16 +226,16 @@ if(timer)clearInterval(timer);timer=setInterval(()=>{if(document.hidden)return;t
 async function loadMe(){myProf=(await api('/api/profile/'+me.id)).profile;paintMe()}
 function paintMe(){const u=myProf||me;paint($('meAv'),u);$('meName').textContent=nm(u);$('meSub').textContent='@'+me.username}
 async function loadUsers(){if(usersLoadBusy)return;usersLoadBusy=true;try{const d=await api('/api/users'),sig=JSON.stringify(d.users);users=d.users;if(selected){const f=users.find(x=>x.id===selected.id);if(f){selected=f;headFill()}}if(sig!==usersSig){usersSig=sig;renderUsers()}}finally{usersLoadBusy=false}}
-async function loadChats(){if(chatsLoadBusy)return;chatsLoadBusy=true;try{const d=await api('/api/chats'),sig=JSON.stringify(d.chats);chats=d.chats;if(sig!==chatsSig){chatsSig=sig;if(tab==='chats')renderUsers()}}finally{chatsLoadBusy=false}}
+async function loadChats(){if(chatsLoadBusy)return;chatsLoadBusy=true;try{const d=await api('/api/chats'),sig=JSON.stringify(d.chats);chats=[savedUser(),...d.chats];if(sig!==chatsSig){chatsSig=sig;if(tab==='chats')renderUsers()}}finally{chatsLoadBusy=false}}
 function setTab(t){tab=t;$('tabChats').classList.toggle('active',t==='chats');$('tabUsers').classList.toggle('active',t==='users');renderUsers()}
 $('tabChats').onclick=()=>setTab('chats');$('tabUsers').onclick=()=>setTab('users');
 function renderUsers(){const box=$('users'),q=$('q').value.trim().toLowerCase(),src=tab==='chats'?chats:users;box.innerHTML='';
-if(!src.length){box.innerHTML=tab==='chats'?'<div class="note">'+ic('chat')+'<b>Чатов пока нет</b><span>Открой вкладку «Люди» и напиши кому-нибудь первым</span></div>':'<div class="note">'+ic('chat')+'<b>Пока здесь пусто</b><span>Другие пользователи появятся после регистрации</span></div>';return}
+if(tab==='chats'&&!src.length)src.push(savedUser());if(!src.length){box.innerHTML='<div class="note">'+ic('chat')+'<b>Пока здесь пусто</b><span>Другие пользователи появятся после регистрации</span></div>';return}
 const list=src.filter(u=>(u.username+' '+(u.display_name||'')).toLowerCase().includes(q));
 if(!list.length){box.innerHTML='<div class="note"><b>Никого не найдено</b><span>Попробуй другое имя</span></div>';return}
-list.forEach(u=>{const el=h('button','person'+(selected&&selected.id===u.id?' active':''));const av=h('div','av');paint(av,u);const t=h('div','pt');const sub=tab==='chats'?(u.last_sender===me.id?'Вы: ':'')+u.last_body:(u.status||'@'+u.username);t.append(h('b','',nm(u)),h('span','',sub));el.append(av,t);el.onclick=()=>openUser(u);box.append(el)})}
+list.forEach(u=>{const el=h('button','person'+(selected&&selected.id===u.id?' active':''));const av=h('div','av');if(u.isSaved){av.textContent='★';av.style.background='var(--grad)'}else paint(av,u);const t=h('div','pt');const sub=u.isSaved?'Личные заметки и файлы':tab==='chats'?(u.last_sender===me.id?'Вы: ':'')+u.last_body:(u.status||'@'+u.username);t.append(h('b','',nm(u)),h('span','',sub));el.append(av,t);el.onclick=()=>openUser(u);box.append(el)})}
 $('q').oninput=renderUsers;
-function headFill(){$('chatName').textContent=nm(selected);$('chatSt').textContent=selected.status||'@'+selected.username;paint($('peerAv'),selected)}
+function headFill(){$('chatName').textContent=nm(selected);$('chatSt').textContent=selected.isSaved?'Только вы':(selected.status||'@'+selected.username);if(selected.isSaved){$('peerAv').textContent='★';$('peerAv').style.background='var(--grad)'}else paint($('peerAv'),selected)}
 function openUser(u){messageLoadSeq++;selected=u;lastId=-1;$('empty').classList.add('hidden');const dl=$('dialog');dl.classList.remove('hidden','in');void dl.offsetWidth;dl.classList.add('in');$('shell').classList.add('chat-open');headFill();
 $('messages').innerHTML='<div class="sk-msg"></div><div class="sk-msg b"></div><div class="sk-msg"></div>';renderUsers();
 if(!(history.state&&history.state.chat))history.pushState({chat:1},'');
@@ -266,7 +273,8 @@ $('sendForm').onsubmit=e=>{e.preventDefault();if(!selected)return;const input=$(
 /* profile */
 function closeProf(){$('prof').classList.add('hidden')}
 $('profBg').onclick=closeProf;$('profX').onclick=closeProf;addEventListener('keydown',e=>{if(e.key==='Escape')closeProf()});
-$('peerBtn').onclick=()=>selected&&openProfile(selected.id);$('meBtn').onclick=()=>openProfile(me.id);
+$('peerBtn').onclick=()=>selected&&!selected.isSaved&&openProfile(selected.id);
+$('savedOpen').onclick=()=>openUser(savedUser());$('meBtn').onclick=()=>openProfile(me.id);
 async function openProfile(id){const sh=$('prof');sh.classList.remove('hidden');$('profForm').classList.add('hidden');$('profBody').innerHTML='<div class="pbody"><div class="av xl sk"></div><h2 class="sk">&nbsp;</h2></div>';
 try{showProf((await api('/api/profile/'+id)).profile)}catch(x){closeProf();toast(x.message)}}
 function row(l,v){const r=h('div','row');r.append(h('small','',l),h('div','',v));return r}
@@ -541,9 +549,9 @@ def chats():
     uid=g.user["id"]
     rows=db().execute("""SELECT u.id,u.username,u.display_name,u.status,m.body AS last_body,m.sender_id AS last_sender,m.created_at AS last_at
       FROM messages m JOIN users u ON u.id=CASE WHEN m.sender_id=? THEN m.receiver_id ELSE m.sender_id END
-      WHERE m.id IN (SELECT MAX(id) FROM messages WHERE sender_id=? OR receiver_id=?
+      WHERE m.id IN (SELECT MAX(id) FROM messages WHERE (sender_id=? OR receiver_id=?) AND NOT (sender_id=? AND receiver_id=?)
         GROUP BY CASE WHEN sender_id=? THEN receiver_id ELSE sender_id END)
-      ORDER BY m.id DESC LIMIT 200""",(uid,uid,uid,uid)).fetchall()
+      ORDER BY m.id DESC LIMIT 200""",(uid,uid,uid,uid,uid,uid)).fetchall()
     return jsonify(chats=[dict(r) for r in rows])
 
 PROFILE_SQL="SELECT id,username,display_name,status,bio,created_at FROM users WHERE id=?"
@@ -578,9 +586,7 @@ def update_me():
 @auth_required
 def get_messages(other_id):
     uid=g.user["id"]
-    if other_id==uid:
-        return jsonify(error="Некорректный собеседник"),400
-    if not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
+    if other_id!=uid and not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
         return jsonify(error="Пользователь не найден"),404
     # Fetching a conversation on the recipient's device confirms delivery.
     db().execute("UPDATE messages SET delivered_at=COALESCE(delivered_at,CAST(CURRENT_TIMESTAMP AS TEXT)) WHERE sender_id=? AND receiver_id=? AND delivered_at IS NULL",(other_id,uid))
@@ -594,9 +600,7 @@ def get_messages(other_id):
 @auth_required
 def mark_messages_read(other_id):
     uid=g.user["id"]
-    if other_id==uid:
-        return jsonify(error="Некорректный собеседник"),400
-    if not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
+    if other_id!=uid and not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
         return jsonify(error="Пользователь не найден"),404
     # Mark incoming messages delivered and read when the receiver opens this chat.
     db().execute("UPDATE messages SET read_at=COALESCE(read_at,CAST(CURRENT_TIMESTAMP AS TEXT)) WHERE sender_id=? AND receiver_id=? AND read_at IS NULL",(other_id,uid))
@@ -613,7 +617,7 @@ def send_message():
         client_id=str(client_id).strip()
         if not 1<=len(client_id)<=64:
             return jsonify(error="Некорректный идентификатор сообщения"),400
-    if not isinstance(receiver,int) or isinstance(receiver,bool) or receiver==g.user["id"]:
+    if not isinstance(receiver,int) or isinstance(receiver,bool):
         return jsonify(error="Некорректный собеседник"),400
     if not body or len(body)>2000:
         return jsonify(error="Сообщение должно быть от 1 до 2000 символов"),400
