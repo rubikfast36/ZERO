@@ -585,3 +585,27 @@ html.zero-no-anim-unread .person.unread,html.zero-no-anim-unread .person.unread:
 html.zero-no-anim-loading .sk,html.zero-no-anim-loading .sk-msg,html.zero-no-anim-loading .btn.loading::after{animation:none!important}
 html.zero-no-anim-recording .voice-live-dot,html.zero-no-anim-recording .voice-btn.recording,html.zero-no-anim-recording .circle-btn.recording,html.zero-no-anim-recording .circle-camera-wrap.is-recording,html.zero-no-anim-recording .circle-rec-dot{animation:none!important;transition:none!important}
 html.zero-no-anim-media_playback .voice-player.playing .voice-play,html.zero-no-anim-media_playback .audio-visualizer,html.zero-no-anim-media_playback .video-playing-indicator{animation:none!important;transition:none!important}
+
+
+/* Mobile composer: full-width dock and one press/hold recorder selector */
+.legacy-recorder{display:none!important}
+.send{width:100%;margin:0;flex:0 0 auto}
+.record-mode-btn{width:44px;height:44px;flex:0 0 44px;border-radius:50%;display:grid;place-items:center;background:var(--z-menu,var(--s2));border:1px solid var(--z-line,var(--line));color:var(--z-icon,var(--tx));touch-action:manipulation}
+.record-mode-btn.is-circle{color:#ff8792;border-color:rgba(255,110,130,.5)}
+.record-mode-menu{position:absolute;z-index:30;right:62px;bottom:calc(100% - 4px);display:grid;gap:5px;padding:7px;min-width:174px;border:1px solid var(--z-line,var(--line));border-radius:15px;background:var(--z-panel,var(--s2));box-shadow:0 12px 36px #0009}
+.record-mode-menu button{display:flex;align-items:center;gap:9px;padding:10px 12px;border:0;border-radius:10px;background:transparent;color:var(--tx);text-align:left;font-size:13px}
+.record-mode-menu button:active,.record-mode-menu button:hover{background:var(--z-menu,var(--s3))}
+.circle-message{cursor:zoom-in;background:transparent!important;box-shadow:0 0 0 1px rgba(255,255,255,.18);transition:transform .18s,box-shadow .18s}
+.circle-message:active{transform:scale(.97)}
+.circle-message video{background:transparent!important}
+.circle-message .circle-play{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:52px;height:52px;box-shadow:0 5px 22px #0008;background:rgba(8,8,14,.62);pointer-events:none}
+.circle-viewer{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:24px;backdrop-filter:blur(8px)}
+.circle-viewer video{width:min(88vw,440px);height:min(88vw,440px);max-height:76dvh;aspect-ratio:1;object-fit:cover;border-radius:50%;background:#08080b;box-shadow:0 0 0 2px rgba(255,255,255,.28),0 24px 80px #000b}
+.circle-viewer-close{position:absolute;top:max(18px,env(safe-area-inset-top));right:18px;width:44px;height:44px;border:1px solid #ffffff44;border-radius:50%;background:#171620;color:white;font-size:25px}
+@media(max-width:700px){
+ .send{position:relative;width:100%;padding:9px 10px max(9px,env(safe-area-inset-bottom));gap:7px}
+ .send #message{flex:1 1 0;min-width:0;width:0;height:46px}
+ .send #fileBtn,.send .emoji-btn{width:38px;height:38px;flex:0 0 38px}
+ .record-mode-btn{width:42px;height:42px;flex-basis:42px}
+ .send-btn{width:42px;height:42px;flex:0 0 42px}
+}
