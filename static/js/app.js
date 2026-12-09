@@ -207,7 +207,7 @@ function animateMessageRemoval(el,done){
 }
 function hideMessageForMe(m,el){
   hiddenMessages.push(String(m.id));
-  try{localStorage.setItem('zero_hidden_messages',JSON.stringify([...new Set(hiddenMessages)]))}
+  try{storageSet('zero_hidden_messages',JSON.stringify([...new Set(hiddenMessages)]))}
   catch(e){toast('Не удалось сохранить скрытие на этом устройстве');return}
   animateMessageRemoval(el);toast('Сообщение удалено только у тебя');
 }
@@ -976,7 +976,7 @@ $('rcBack').onclick=()=>{clearInterval(rcTimer);authView('main');mode(true)};
 $('rcAgain').onclick=async()=>{if(busy)return;busy=true;const m=$('rcMsg');m.className='err';m.textContent='';
   try{const d=await api('/api/register/start',{method:'POST',body:JSON.stringify({username:$('username').value.trim(),password:$('password').value,email:signupEmail})});rcCooldown(d.resend_in||60)}catch(x){m.textContent=x.message}finally{busy=false}};
 $('regCodeForm').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const b=$('rcBtn'),m=$('rcMsg');b.classList.add('loading');m.className='err';m.textContent='';
-  try{const d=await api('/api/register/confirm',{method:'POST',body:JSON.stringify({email:signupEmail,code:$('rcCode').value.trim()})});clearInterval(rcTimer);token=d.token;me=d.user;localStorage.setItem('nx_token',token);localStorage.setItem('nx_user',JSON.stringify(me));$('password').value='';await enter()}
+  try{const d=await api('/api/register/confirm',{method:'POST',body:JSON.stringify({email:signupEmail,code:$('rcCode').value.trim()})});clearInterval(rcTimer);token=d.token;me=d.user;storageSet('nx_token',token);storageSet('nx_user',JSON.stringify(me));$('password').value='';await enter()}
   catch(x){m.textContent=x.message}finally{busy=false;b.classList.remove('loading')}};
 function leaveReset(){resetToken='';if(location.hash)history.replaceState(null,'',location.pathname+location.search);authView('main')}
 $('forgotLink').onclick=()=>{$('fpMsg').textContent='';$('fpMsg').className='err';authView('forgot')};
@@ -1060,13 +1060,13 @@ function clean(raw){
 const KEY=()=>'zero_themes_v1_'+((me&&me.id)||'guest');
 function load(){
   try{
-    const s=JSON.parse(localStorage.getItem(KEY())||'{}'),o={g:clean(s.g),c:{},s:[]};
+    const s=JSON.parse(storageGet(KEY())||'{}'),o={g:clean(s.g),c:{},s:[]};
     if(s.c&&typeof s.c==='object')for(const k in s.c){const t=clean(s.c[k]);if(t)o.c[k]=t}
     if(Array.isArray(s.s))s.s.slice(0,30).forEach(x=>{const t=clean(x&&x.t);if(t)o.s.push({id:String(x.id||Date.now()).slice(0,40),n:String(x.n||'Тема').slice(0,40),t})});
     return o;
   }catch(e){return{g:null,c:{},s:[]}}
 }
-function save(o){try{localStorage.setItem(KEY(),JSON.stringify(o));pushAccountThemes(o);return true}catch(e){toast('Не хватило места для темы (слишком большая картинка?)');return false}}
+function save(o){try{if(!storageSet(KEY(),JSON.stringify(o)))return false;pushAccountThemes(o);return true}catch(e){toast('Не хватило места для темы (слишком большая картинка?)');return false}}
 const rgba=(hx,a)=>{const n=parseInt(hx.slice(1),16);return 'rgba('+(n>>16&255)+','+(n>>8&255)+','+(n&255)+','+a+')'};
 const mixHex=(a,b,t)=>{
   const A=[1,3,5].map(i=>parseInt(a.slice(i,i+2),16));
@@ -1118,7 +1118,7 @@ async function pullAccountThemes(){
   try{
     const remote=await api('/api/theme');
     if(remote&&remote.theme){
-      localStorage.setItem(KEY(),JSON.stringify(remote.theme));
+      storageSet(KEY(),JSON.stringify(remote.theme));
       applyAll();
     }else{
       const local=load();
@@ -1301,7 +1301,7 @@ function openStudio(sc,start){
   const fx=h('div','toggle-row');
   const fxText=h('div');fxText.append(h('b','','Частицы при удалении'),h('div','hint','Отключи, если хочешь удалять сообщения без разлетающихся частиц.'));
   const fxToggle=h('input');fxToggle.type='checkbox';fxToggle.checked=deletionParticlesEnabled();
-  fxToggle.onchange=()=>{let saved=true;try{localStorage.setItem('zero_delete_particles',fxToggle.checked?'1':'0')}catch(e){saved=false}
+  fxToggle.onchange=()=>{let saved=true;try{storageSet('zero_delete_particles',fxToggle.checked?'1':'0')}catch(e){saved=false}
     if(!fxToggle.checked)removeParticleLayer();
     toast(saved?(fxToggle.checked?'Частицы включены':'Частицы отключены'):'Не удалось сохранить настройку')};
   fx.append(fxText,fxToggle);p.append(fx);
