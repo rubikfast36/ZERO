@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id);
 const ic=n=>'<svg class="ic"><use href="#i-'+n+'"/></svg>';
-let token=localStorage.getItem('nx_token')||'',me=JSON.parse(localStorage.getItem('nx_user')||'null'),myProf=null,selected=null,register=false,lastId=-1,timer=null,tick=0,users=[],usersSig='',busy=false,curProf=null,tt=null,tab='chats',chats=[],chatsSig='';
+function readStoredJSON(key,fallback,valid){try{const raw=localStorage.getItem(key);if(raw===null)return fallback;const value=JSON.parse(raw);if(valid(value))return value}catch(e){}try{localStorage.removeItem(key)}catch(e){}return fallback}
+let token=localStorage.getItem('nx_token')||'',me=readStoredJSON('nx_user',null,v=>v===null||(v!==null&&typeof v==='object'&&!Array.isArray(v))),myProf=null,selected=null,register=false,lastId=-1,timer=null,tick=0,users=[],usersSig='',busy=false,curProf=null,tt=null,tab='chats',chats=[],chatsSig='';
 let messageLoadSeq=0,messageLoadBusy=false,messageLoadQueued=false,messageLoadQueuedSilent=true,usersLoadBusy=false,chatsLoadBusy=false,replyingTo=null;
 let notificationCursor=0,notificationBusy=false;
 const notificationsEnabled=()=>localStorage.getItem('zero_notifications')==='1';
@@ -25,8 +26,8 @@ async function pollNotifications(){
     }
   }catch(e){}finally{notificationBusy=false}
 }
-const contactPrefs=JSON.parse(localStorage.getItem('zero_contact_prefs')||'{}');
-const hiddenMessages=JSON.parse(localStorage.getItem('zero_hidden_messages')||'[]');
+const contactPrefs=readStoredJSON('zero_contact_prefs',{},v=>v!==null&&typeof v==='object'&&!Array.isArray(v));
+const hiddenMessages=readStoredJSON('zero_hidden_messages',[],Array.isArray);
 const savePrefs=()=>localStorage.setItem('zero_contact_prefs',JSON.stringify(contactPrefs));
 const nm=u=>u.isSaved?'Сохранённое':(contactPrefs[u.id]?.name||u.display_name||u.username);
 function onlineNow(u){if(u&&u.id===me?.id)return true;if(u.is_online!==undefined)return !!u.is_online;let raw=String(u.last_seen||'').trim();if(!raw)return false;if(!/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw))raw=raw.replace(' ','T')+'Z';else raw=raw.replace(' ','T').replace(/([+-]\d{2})$/, '$1:00');const t=Date.parse(raw);return Number.isFinite(t)&&Date.now()-t<60000}
