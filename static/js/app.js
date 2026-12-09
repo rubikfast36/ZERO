@@ -1,10 +1,13 @@
 const $=id=>document.getElementById(id);
 const ic=n=>'<svg class="ic"><use href="#i-'+n+'"/></svg>';
-function readStoredJSON(key,fallback,valid){try{const raw=localStorage.getItem(key);if(raw===null)return fallback;const value=JSON.parse(raw);if(valid(value))return value}catch(e){}try{localStorage.removeItem(key)}catch(e){}return fallback}
-let token=localStorage.getItem('nx_token')||'',me=readStoredJSON('nx_user',null,v=>v===null||(v!==null&&typeof v==='object'&&!Array.isArray(v))),myProf=null,selected=null,register=false,lastId=-1,timer=null,tick=0,users=[],usersSig='',busy=false,curProf=null,tt=null,tab='chats',chats=[],chatsSig='';
+function storageGet(key){try{return localStorage.getItem(key)}catch(e){return null}}
+function storageSet(key,value){try{localStorage.setItem(key,value);return true}catch(e){return false}}
+function storageRemove(key){try{localStorage.removeItem(key);return true}catch(e){return false}}
+function readStoredJSON(key,fallback,valid){try{const raw=storageGet(key);if(raw===null)return fallback;const value=JSON.parse(raw);if(valid(value))return value}catch(e){}storageRemove(key);return fallback}
+let token=storageGet('nx_token')||'',me=readStoredJSON('nx_user',null,v=>v===null||(v!==null&&typeof v==='object'&&!Array.isArray(v))),myProf=null,selected=null,register=false,lastId=-1,timer=null,tick=0,users=[],usersSig='',busy=false,curProf=null,tt=null,tab='chats',chats=[],chatsSig='';
 let messageLoadSeq=0,messageLoadBusy=false,messageLoadQueued=false,messageLoadQueuedSilent=true,usersLoadBusy=false,chatsLoadBusy=false,replyingTo=null;
 let notificationCursor=0,notificationBusy=false;
-const notificationsEnabled=()=>localStorage.getItem('zero_notifications')==='1';
+const notificationsEnabled=()=>storageGet('zero_notifications')==='1';
 async function initNotifications(){
   try{const d=await api('/api/notifications');notificationCursor=Number(d.cursor||0)}catch(e){}
 }
@@ -28,7 +31,7 @@ async function pollNotifications(){
 }
 const contactPrefs=readStoredJSON('zero_contact_prefs',{},v=>v!==null&&typeof v==='object'&&!Array.isArray(v));
 const hiddenMessages=readStoredJSON('zero_hidden_messages',[],Array.isArray);
-const savePrefs=()=>localStorage.setItem('zero_contact_prefs',JSON.stringify(contactPrefs));
+const savePrefs=()=>{if(!storageSet('zero_contact_prefs',JSON.stringify(contactPrefs)))throw Error('Не удалось сохранить настройки на этом устройстве')};
 const nm=u=>u.isSaved?'Сохранённое':(contactPrefs[u.id]?.name||u.display_name||u.username);
 function onlineNow(u){if(u&&u.id===me?.id)return true;if(u.is_online!==undefined)return !!u.is_online;let raw=String(u.last_seen||'').trim();if(!raw)return false;if(!/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw))raw=raw.replace(' ','T')+'Z';else raw=raw.replace(' ','T').replace(/([+-]\d{2})$/, '$1:00');const t=Date.parse(raw);return Number.isFinite(t)&&Date.now()-t<60000}
 function ownPresenceText(){const online=onlineNow(myProf||{});const p=myProf||{};return online?(p.online_text||'В сети'):(p.offline_text||'Не в сети')}
@@ -375,7 +378,7 @@ $('actionOverlay').addEventListener('click',e=>{if(e.target===$('actionOverlay')
 addEventListener('keydown',e=>{if(e.key==='Escape')closeActionSheet()});
 
 $('authForm').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;const b=$('authBtn');b.classList.add('loading');$('error').textContent='';
-try{if(register){await startSignup();return}let d=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('username').value.trim(),password:$('password').value})});token=d.token;me=d.user;localStorage.setItem('nx_token',token);localStorage.setItem('nx_user',JSON.stringify(me));$('password').value='';await enter()}catch(x){$('error').textContent=x.message}finally{busy=false;b.classList.remove('loading')}};
+try{if(register){await startSignup();return}let d=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('username').value.trim(),password:$('password').value})});token=d.token;me=d.user;storageSet('nx_token',token);storageSet('nx_user',JSON.stringify(me));$('password').value='';await enter()}catch(x){$('error').textContent=x.message}finally{busy=false;b.classList.remove('loading')}};
 async function enter(){$('auth').classList.add('hidden');const sh=$('shell');sh.classList.remove('hidden');sh.classList.remove('view-in');void sh.offsetWidth;sh.classList.add('view-in');$('users').innerHTML=skUsers(5);paintMe();
 try{await Promise.all([loadUsers(),loadChats(),loadMe()]);await heartbeat();await initNotifications();setTab(chats.length?'chats':'users')}catch(e){toast(e.message);logoutLocal();return}
 initChatDateNavigator();if(timer)clearInterval(timer);timer=setInterval(()=>{if(document.hidden)return;tick++;if(tick%5===0)heartbeat().catch(()=>{});pollNotifications();if(selected){loadMessages(true).catch(()=>{});if(!selected.isSaved)pollTyping().catch(()=>{})}if(tick%5===0)loadUsers().catch(()=>{});if(tick%3===0)loadChats().catch(()=>{})},3000)}
@@ -904,7 +907,7 @@ $('pfReset').onclick=()=>{$('pfOnlineText').value='';$('pfOfflineText').value=''
 $('pfCancel').onclick=()=>showProf(curProf);
 $('profForm').onsubmit=async e=>{e.preventDefault();const b=$('pfSave');b.classList.add('loading');
 try{const d=await api('/api/me',{method:'PUT',body:JSON.stringify({display_name:$('pfName').value,status:$('pfStatus').value,bio:$('pfBio').value,online_text:$('pfOnlineText').value,offline_text:$('pfOfflineText').value,online_color:$('pfOnlineColor').value,offline_color:$('pfOfflineColor').value,show_custom_statuses:$('pfShareStatus').checked,animations_enabled:!$('pfAnimations').checked,animations_config:Object.fromEntries([...document.querySelectorAll('[data-animation]')].map(x=>[x.dataset.animation,x.checked])),avatar_data:curProf.avatar_data||'',cover_data:curProf.cover_data||'',avatar_ring_color:$('pfRingColor').value,avatar_ring_opacity:Number($('pfRingOpacity').value),avatar_ring_width:Number($('pfRingWidth').value),receipt_read_color:$('pfReceiptColor').value})});myProf=d.profile;applyAnimationPreference(d.profile.animations_enabled,d.profile.animations_config);applyReceiptReadColor(d.profile.receipt_read_color);paintMe();showProf(d.profile);toast('Профиль сохранён')}catch(x){toast(x.message)}finally{b.classList.remove('loading')}};
-function logoutLocal(){removeParticleLayer();token='';me=null;myProf=null;selected=null;users=[];usersSig='';chats=[];chatsSig='';localStorage.removeItem('nx_token');localStorage.removeItem('nx_user');if(timer)clearInterval(timer);closeProf();$('q').value='';$('dialog').classList.add('hidden');$('empty').classList.remove('hidden');$('shell').classList.remove('chat-open');$('shell').classList.add('hidden');const a=$('auth');a.classList.remove('hidden','view-in');void a.offsetWidth;a.classList.add('view-in')}
+function logoutLocal(){removeParticleLayer();token='';me=null;myProf=null;selected=null;users=[];usersSig='';chats=[];chatsSig='';storageRemove('nx_token');storageRemove('nx_user');if(timer)clearInterval(timer);closeProf();$('q').value='';$('dialog').classList.add('hidden');$('empty').classList.remove('hidden');$('shell').classList.remove('chat-open');$('shell').classList.add('hidden');const a=$('auth');a.classList.remove('hidden','view-in');void a.offsetWidth;a.classList.add('view-in')}
 
 // Уведомления можно включать и выключать в любой момент.
 (()=>{
@@ -921,7 +924,7 @@ function logoutLocal(){removeParticleLayer();token='';me=null;myProf=null;select
   };
   b.onclick=async()=>{
     if(notificationsEnabled()){
-      localStorage.setItem('zero_notifications','0');
+      storageSet('zero_notifications','0');
       draw();toast('Уведомления отключены');return;
     }
     if(!('Notification'in window)){toast('Уведомления не поддерживаются браузером');return}
@@ -929,7 +932,7 @@ function logoutLocal(){removeParticleLayer();token='';me=null;myProf=null;select
     let permission=Notification.permission;
     if(permission!=='granted')permission=await Notification.requestPermission();
     if(permission==='granted'){
-      localStorage.setItem('zero_notifications','1');draw();
+      storageSet('zero_notifications','1');draw();
       toast('Уведомления включены');pollNotifications();
     }else toast('Разрешение на уведомления не выдано');
   };
