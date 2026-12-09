@@ -38,8 +38,8 @@ label{display:block;font-size:12px;color:var(--mu);margin:16px 0 7px}
 .tabs.shard-transition .tab.active{background:transparent!important;box-shadow:none!important}
 #authForm #authBtn{display:block;width:min(100%,280px);margin:18px auto 0}
 .tab-shard-layer{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:visible;perspective:760px;transform-style:preserve-3d}
-.tab-shard{position:absolute;left:var(--sx);top:var(--sy);width:var(--sw);height:var(--sh);clip-path:polygon(var(--shape));background:linear-gradient(145deg,rgba(255,255,255,.24),transparent 34%),var(--grad);border:1px solid rgba(255,255,255,.42);box-shadow:inset 0 1px 0 rgba(255,255,255,.36),inset -1px -1px 0 rgba(18,10,48,.22),0 7px 16px rgba(4,3,14,.32);filter:drop-shadow(0 3px 5px rgba(0,0,0,.28));opacity:1;transform:translate3d(0,0,0) rotateX(0) rotateY(0) rotateZ(0);transform-style:preserve-3d;backface-visibility:hidden;will-change:transform}
-.tab-shard:after{content:"";position:absolute;inset:0;background:linear-gradient(135deg,rgba(255,255,255,.34),transparent 42%,rgba(12,5,35,.18));opacity:.72;pointer-events:none}
+.tab-shard{position:absolute;left:var(--sx);top:var(--sy);width:var(--sw);height:var(--sh);clip-path:polygon(var(--shape));background:linear-gradient(132deg,rgba(255,255,255,.62),rgba(214,231,255,.16) 24%,rgba(255,255,255,.04) 48%,rgba(130,163,220,.28) 72%,rgba(255,255,255,.46)),var(--grad);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.58),inset 2px 2px 7px rgba(255,255,255,.26),inset -2px -2px 8px rgba(18,10,48,.28);filter:drop-shadow(0 3px 5px rgba(0,0,0,.32));opacity:1;transform:translate3d(0,0,0) rotateX(0) rotateY(0) rotateZ(0);transform-style:preserve-3d;backface-visibility:hidden;will-change:transform}
+.tab-shard:after{content:"";position:absolute;inset:0;background:linear-gradient(145deg,rgba(255,255,255,.62),transparent 18%,rgba(255,255,255,.08) 43%,transparent 62%,rgba(255,255,255,.3));opacity:.8;pointer-events:none}
 .tab-shard.fly{animation:authGlassShard 2.05s cubic-bezier(.2,.72,.2,1) both}
 @keyframes authGlassShard{
   0%{opacity:1;transform:translate3d(0,0,0) rotateX(0) rotateY(0) rotateZ(0) scale(1);filter:brightness(1) drop-shadow(0 1px 2px rgba(0,0,0,.18))}
@@ -595,9 +595,9 @@ html.zero-no-anim-media_playback .voice-player.playing .voice-play,html.zero-no-
 .record-mode-menu{position:absolute;z-index:30;right:62px;bottom:calc(100% - 4px);display:grid;gap:5px;padding:7px;min-width:174px;border:1px solid var(--z-line,var(--line));border-radius:15px;background:var(--z-panel,var(--s2));box-shadow:0 12px 36px #0009}
 .record-mode-menu button{display:flex;align-items:center;gap:9px;padding:10px 12px;border:0;border-radius:10px;background:transparent;color:var(--tx);text-align:left;font-size:13px}
 .record-mode-menu button:active,.record-mode-menu button:hover{background:var(--z-menu,var(--s3))}
-.msg:has(.circle-message){width:fit-content!important;max-width:none!important;padding:5px 7px 4px!important;background:transparent!important;border:0!important;box-shadow:none!important}
+.messages .msg:has(.circle-message),.messages .msg.mine:has(.circle-message){width:fit-content!important;max-width:none!important;padding:5px 7px 4px!important;background:transparent!important;border:0!important;outline:0!important;box-shadow:none!important;border-radius:0!important}
 .msg:has(.circle-message) .tm{padding:2px 5px 0}
-.circle-message{cursor:zoom-in;width:190px;height:190px;max-width:min(62vw,190px);max-height:min(62vw,190px);background:#08080b!important;box-shadow:0 0 0 1px rgba(255,255,255,.2);transition:width .2s ease,height .2s ease,box-shadow .2s ease}
+.circle-message{cursor:zoom-in;width:190px;height:190px;max-width:min(62vw,190px);max-height:min(62vw,190px);border:0!important;outline:0!important;background:#08080b!important;box-shadow:none!important;transition:width .2s ease,height .2s ease,box-shadow .2s ease}
 .circle-message:active{transform:scale(.985)}
 .circle-message.is-expanded{width:min(280px,76vw);height:min(280px,76vw);max-width:76vw;max-height:76vw;box-shadow:0 0 0 2px rgba(255,255,255,.32),0 12px 32px #0008}
 .circle-message video{background:#08080b!important}
