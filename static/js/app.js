@@ -800,9 +800,9 @@ async function startVoiceRecording(){
       voiceStream?.getTracks().forEach(t=>t.stop());voiceStream=null;voiceRecorder=null;voiceChunks=[];resetVoiceUI();
       if(blob.size<1200){toast('Запись слишком короткая');return}if(blob.size>MAX_VOICE_BYTES){toast('Голосовое сообщение слишком большое');return}
       const ext=actualType.includes('ogg')?'ogg':actualType.includes('mp4')?'m4a':'webm';const file=new File([blob],'voice-'+Date.now()+'.'+ext,{type:actualType.split(';')[0]});const receiver=voiceReceiverId;voiceReceiverId=null;if(!receiver)return;
-      const el=h('div','msg mine pending uploading');const player=h('div','file-card','🎙 Голосовое сообщение · '+voiceClock());el.append(player,h('div','tm','Отправка голосового…'));
+      const clientId=cid(),el=h('div','msg mine pending uploading');el.dataset.clientId=clientId;const player=h('div','file-card','🎙 Голосовое сообщение · '+voiceClock());el.append(player,h('div','tm','Отправка голосового…'));
       if(selected&&Number(selected.id)===Number(receiver)){const box=$('messages');box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight}else{toast('Отправляю голосовое в чат, где началась запись');}
-      uploadMedia(file,receiver,cid(),el)
+      uploadMedia(file,receiver,clientId,el)
     };
     voiceStream.getAudioTracks().forEach(t=>{t.onended=()=>{if(voiceRecorder?.state==='recording'){toast('Запись прервана');voiceRecorder.stop()}}});
     voiceStartedAt=Date.now();voiceRecorder.start(250);
