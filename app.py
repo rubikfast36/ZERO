@@ -602,6 +602,9 @@ PROFILE_SQL="SELECT id,username,display_name,status,bio,created_at,online_text,o
 @app.get("/api/profile/<int:uid>")
 @auth_required
 def get_profile(uid):
+    # A block must also protect profile data when the endpoint is called directly.
+    if uid != g.user["id"] and is_blocked_between(g.user["id"], uid):
+        return jsonify(error="Пользователь не найден"),404
     row=db().execute(PROFILE_SQL,(uid,)).fetchone()
     if not row:
         return jsonify(error="Пользователь не найден"),404
@@ -727,6 +730,8 @@ def get_messages(other_id):
 @auth_required
 def mark_messages_read(other_id):
     uid=g.user["id"]
+    if other_id != uid and is_blocked_between(uid, other_id):
+        return jsonify(error="Переписка недоступна"),404
     if other_id!=uid and not db().execute("SELECT id FROM users WHERE id=?",(other_id,)).fetchone():
         return jsonify(error="Пользователь не найден"),404
     # Mark incoming messages delivered and read when the receiver opens this chat.
