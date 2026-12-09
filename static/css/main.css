@@ -595,13 +595,13 @@ html.zero-no-anim-media_playback .voice-player.playing .voice-play,html.zero-no-
 .record-mode-menu{position:absolute;z-index:30;right:62px;bottom:calc(100% - 4px);display:grid;gap:5px;padding:7px;min-width:174px;border:1px solid var(--z-line,var(--line));border-radius:15px;background:var(--z-panel,var(--s2));box-shadow:0 12px 36px #0009}
 .record-mode-menu button{display:flex;align-items:center;gap:9px;padding:10px 12px;border:0;border-radius:10px;background:transparent;color:var(--tx);text-align:left;font-size:13px}
 .record-mode-menu button:active,.record-mode-menu button:hover{background:var(--z-menu,var(--s3))}
-.circle-message{cursor:zoom-in;background:transparent!important;box-shadow:0 0 0 1px rgba(255,255,255,.18);transition:transform .18s,box-shadow .18s}
-.circle-message:active{transform:scale(.97)}
-.circle-message video{background:transparent!important}
+.msg:has(.circle-message){width:fit-content!important;max-width:none!important;padding:5px 7px 4px!important;background:transparent!important;border:0!important;box-shadow:none!important}
+.msg:has(.circle-message) .tm{padding:2px 5px 0}
+.circle-message{cursor:zoom-in;width:190px;height:190px;max-width:min(62vw,190px);max-height:min(62vw,190px);background:#08080b!important;box-shadow:0 0 0 1px rgba(255,255,255,.2);transition:width .2s ease,height .2s ease,box-shadow .2s ease}
+.circle-message:active{transform:scale(.985)}
+.circle-message.is-expanded{width:min(280px,76vw);height:min(280px,76vw);max-width:76vw;max-height:76vw;box-shadow:0 0 0 2px rgba(255,255,255,.32),0 12px 32px #0008}
+.circle-message video{background:#08080b!important}
 .circle-message .circle-play{inset:auto;left:50%;top:50%;transform:translate(-50%,-50%);width:52px;height:52px;box-shadow:0 5px 22px #0008;background:rgba(8,8,14,.62);pointer-events:none}
-.circle-viewer{position:fixed;inset:0;z-index:120;background:rgba(0,0,0,.88);display:grid;place-items:center;padding:24px;backdrop-filter:blur(8px)}
-.circle-viewer video{width:min(88vw,440px);height:min(88vw,440px);max-height:76dvh;aspect-ratio:1;object-fit:cover;border-radius:50%;background:#08080b;box-shadow:0 0 0 2px rgba(255,255,255,.28),0 24px 80px #000b}
-.circle-viewer-close{position:absolute;top:max(18px,env(safe-area-inset-top));right:18px;width:44px;height:44px;border:1px solid #ffffff44;border-radius:50%;background:#171620;color:white;font-size:25px}
 @media(max-width:700px){
  .send{position:relative;width:100%;padding:9px 10px max(9px,env(safe-area-inset-bottom));gap:7px}
  .send #message{flex:1 1 0;min-width:0;width:0;height:46px}
