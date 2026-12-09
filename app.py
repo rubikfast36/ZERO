@@ -694,7 +694,10 @@ def get_notifications():
     rows=db().execute("""SELECT m.id,m.sender_id,m.body,m.created_at,u.username,u.display_name,
       a.kind AS kind FROM messages m JOIN users u ON u.id=m.sender_id
       LEFT JOIN attachments a ON a.message_id=m.id
-      WHERE m.receiver_id=? AND m.id>? AND m.id<=? ORDER BY m.id ASC LIMIT 50""",(uid,after_id,cursor)).fetchall()
+      WHERE m.receiver_id=? AND m.id>? AND m.id<=?
+        AND m.sender_id NOT IN (SELECT blocked_id FROM user_blocks WHERE blocker_id=?)
+        AND m.sender_id NOT IN (SELECT blocker_id FROM user_blocks WHERE blocked_id=?)
+      ORDER BY m.id ASC LIMIT 50""",(uid,after_id,cursor,uid,uid)).fetchall()
     items=[dict(r) for r in rows]
     if items:
         delivered_ids=[int(item["id"]) for item in items]
