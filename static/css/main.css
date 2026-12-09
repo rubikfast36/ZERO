@@ -38,16 +38,16 @@ label{display:block;font-size:12px;color:var(--mu);margin:16px 0 7px}
 .tabs.shard-transition .tab.active{background:transparent!important;box-shadow:none!important}
 #authForm #authBtn{display:block;width:min(100%,280px);margin:18px auto 0}
 .tab-shard-layer{position:absolute;inset:0;z-index:4;pointer-events:none;overflow:visible;perspective:760px;transform-style:preserve-3d}
-.tab-shard{position:absolute;left:var(--sx);top:var(--sy);width:var(--sw);height:var(--sh);clip-path:polygon(var(--shape));background:linear-gradient(132deg,rgba(255,255,255,.62),rgba(214,231,255,.16) 24%,rgba(255,255,255,.04) 48%,rgba(130,163,220,.28) 72%,rgba(255,255,255,.46)),var(--grad);border:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.58),inset 2px 2px 7px rgba(255,255,255,.26),inset -2px -2px 8px rgba(18,10,48,.28);filter:drop-shadow(0 3px 5px rgba(0,0,0,.32));opacity:1;transform:translate3d(0,0,0) rotateX(0) rotateY(0) rotateZ(0);transform-style:preserve-3d;backface-visibility:hidden;will-change:transform}
-.tab-shard:after{content:"";position:absolute;inset:0;background:linear-gradient(145deg,rgba(255,255,255,.62),transparent 18%,rgba(255,255,255,.08) 43%,transparent 62%,rgba(255,255,255,.3));opacity:.8;pointer-events:none}
-.tab-shard.fly{animation:authGlassShard 2.05s cubic-bezier(.2,.72,.2,1) both}
+.tab-shard{position:absolute;left:var(--sx);top:var(--sy);width:var(--sw);height:var(--sh);clip-path:polygon(var(--shape));border-radius:9px;background:var(--grad);border:0;box-shadow:none;filter:none;opacity:1;transform:translate3d(0,0,0) rotateZ(0) scale(1);transform-style:preserve-3d;backface-visibility:hidden;will-change:transform}
+.tab-shard:after{content:none}
+.tab-shard.fly{animation:authGlassShard 2.9s cubic-bezier(.35,.02,.22,1) both}
 @keyframes authGlassShard{
-  0%{opacity:1;transform:translate3d(0,0,0) rotateX(0) rotateY(0) rotateZ(0) scale(1);filter:brightness(1) drop-shadow(0 1px 2px rgba(0,0,0,.18))}
-  16%{opacity:1;transform:translate3d(var(--liftx),var(--lifty),var(--liftz)) rotateX(var(--rx)) rotateY(var(--ry)) rotateZ(var(--tilt)) scale(1.04);filter:brightness(1.5) drop-shadow(0 22px 18px rgba(0,0,0,.42))}
-  30%{opacity:1;transform:translate3d(calc(var(--dx)*.18 + var(--liftx)),calc(var(--dy)*.18 + var(--lifty)),var(--liftz)) rotateX(var(--rx)) rotateY(var(--ry)) rotateZ(var(--tilt)) scale(1.02);filter:brightness(1.32) drop-shadow(0 20px 16px rgba(0,0,0,.38))}
-  78%{opacity:1;transform:translate3d(calc(var(--dx) + var(--liftx)*.72),calc(var(--dy) + var(--lifty)*.72),calc(var(--liftz)*.72)) rotateX(calc(var(--rx)*.72)) rotateY(calc(var(--ry)*.72)) rotateZ(calc(var(--tilt)*.72)) scale(1.01);filter:brightness(1.2) drop-shadow(0 16px 13px rgba(0,0,0,.32))}
-  90%{opacity:1;transform:translate3d(var(--dx),var(--dy),0) rotateX(0) rotateY(0) rotateZ(0) scale(1);filter:brightness(1.08) drop-shadow(0 7px 7px rgba(0,0,0,.2))}
-  100%{opacity:1;transform:translate3d(var(--dx),var(--dy),0) rotateX(0) rotateY(0) rotateZ(0) scale(1);filter:brightness(1) drop-shadow(0 1px 2px rgba(0,0,0,.12))}
+ 0%{opacity:1;transform:translate3d(0,0,0) rotateZ(0) scale(1)}
+ 12%{opacity:1;transform:translate3d(var(--liftx),var(--lifty),0) rotateZ(var(--tilt)) scale(1.015)}
+ 30%{opacity:1;transform:translate3d(var(--liftx),var(--lifty),0) rotateZ(var(--tilt)) scale(1.015)}
+ 70%{opacity:1;transform:translate3d(calc(var(--dx) + var(--liftx)),calc(var(--dy) + var(--lifty)),0) rotateZ(var(--tilt)) scale(1.015)}
+ 82%{opacity:1;transform:translate3d(calc(var(--dx) + var(--liftx)),calc(var(--dy) + var(--lifty)),0) rotateZ(var(--tilt)) scale(1.015)}
+ 100%{opacity:1;transform:translate3d(var(--dx),var(--dy),0) rotateZ(0) scale(1)}
 }
 @media(prefers-reduced-motion:reduce){.tab-shard.fly{animation:none!important;display:none!important}}
 /* tabs */
