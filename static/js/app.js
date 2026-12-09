@@ -472,7 +472,7 @@ function renderAttachment(msg,el){
     wrap.append(img);el.append(wrap);loadImage();
   }else if(a.kind==='video'){
     const isCircle=/^circle-/.test(a.filename||'');
-    if(isCircle){const wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶');v.preload='metadata';v.playsInline=true;play.type='button';play.setAttribute('aria-label','Воспроизвести видеосообщение');play.onclick=async()=>{if(v.paused){try{await v.play()}catch(e){toast('Не удалось воспроизвести видео')}}else v.pause()};v.onplay=()=>play.textContent='Ⅱ';v.onpause=()=>play.textContent='▶';v.onended=()=>play.textContent='▶';mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b)}).catch(()=>{play.textContent='!'});wrap.append(v,play);wrap.addEventListener("click",e=>{if(e.target!==play&&v.src)openCircleViewer(v)});el.append(wrap)}
+    if(isCircle){const wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶');v.preload='metadata';v.playsInline=true;play.type='button';play.setAttribute('aria-label','Воспроизвести видеосообщение');play.onclick=async()=>{if(v.paused){try{await v.play()}catch(e){toast('Не удалось воспроизвести видео')}}else v.pause()};v.onplay=()=>play.textContent='Ⅱ';v.onpause=()=>play.textContent='▶';v.onended=()=>play.textContent='▶';mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b)}).catch(()=>{play.textContent='!'});wrap.append(v,play);wrap.addEventListener("click",e=>{if(e.target!==play&&v.src){wrap.classList.toggle("is-expanded");if(wrap.classList.contains("is-expanded"))v.play().catch(()=>{});else v.pause()}});el.append(wrap)}
     else{const v=h('video','media-video');v.controls=true;v.preload='metadata';v.playsInline=true;v.classList.add('uploading');mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b);v.classList.remove('uploading')}).catch(()=>{});el.append(v)}
   }else if(a.kind==='audio'){renderVoicePlayer(a,el)}
   else{
@@ -712,9 +712,9 @@ $('fileBtn').onclick=()=>selected&&$('fileInput').click();
  btn.onclick=()=>{if(rec?.state==='recording'){stopRecording();return}if(!selected){toast('Сначала открой чат');return}if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){toast('Запись кружочков доступна в поддерживаемом браузере по HTTPS');return}facing='environment';start()};
  $('circleStop').onclick=stopRecording;$('circleSwitch').onclick=switchCamera;
  $('circleCancel').onclick=discard;$('circleRetake').onclick=retake;
- $('circleSend').onclick=()=>{if(!blob||!selected)return;const receiver=selected.id,file=new File([blob],'circle-'+Date.now()+(blob.type.includes('mp4')?'.mp4':'.webm'),{type:blob.type||'video/webm'}),box=$('messages'),el=h('div','msg mine pending uploading'),wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶'),localUrl=URL.createObjectURL(blob);
+ $('circleSend').onclick=()=>{if(!blob||!selected)return;const receiver=selected.id,clientId=cid(),file=new File([blob],'circle-'+Date.now()+(blob.type.includes('mp4')?'.mp4':'.webm'),{type:blob.type||'video/webm'}),box=$('messages'),el=h('div','msg mine pending uploading'),wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶'),localUrl=URL.createObjectURL(blob);el.dataset.clientId=clientId;
   v.src=localUrl;v.playsInline=true;v.preload='metadata';v.muted=false;play.type='button';play.setAttribute('aria-label','Воспроизвести видеосообщение');play.onclick=async()=>{if(v.paused){try{await v.play()}catch(e){toast('Не удалось воспроизвести видео')}}else v.pause()};v.onplay=()=>play.textContent='Ⅱ';v.onpause=()=>play.textContent='▶';v.onended=()=>play.textContent='▶';
-  wrap.append(v,play);wrap.addEventListener("click",e=>{if(e.target!==play&&v.src)openCircleViewer(v)});el.dataset.localPreviewUrl=localUrl;el.append(wrap,h('div','tm','Подготовка к отправке'));box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight;discard();uploadMedia(file,receiver,cid(),el).then(ok=>{if(ok&&el.dataset.localPreviewUrl){URL.revokeObjectURL(el.dataset.localPreviewUrl);delete el.dataset.localPreviewUrl}});
+  wrap.append(v,play);wrap.addEventListener("click",e=>{if(e.target!==play&&v.src){wrap.classList.toggle("is-expanded");if(wrap.classList.contains("is-expanded"))v.play().catch(()=>{});else v.pause()}});el.dataset.localPreviewUrl=localUrl;el.append(wrap,h('div','tm','Подготовка к отправке'));box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight;discard();uploadMedia(file,receiver,clientId,el).then(ok=>{if(ok&&el.dataset.localPreviewUrl){URL.revokeObjectURL(el.dataset.localPreviewUrl);delete el.dataset.localPreviewUrl}});
  };
  overlay.addEventListener('click',e=>{if(e.target===overlay)discard()});addEventListener('pagehide',()=>{stopClock();stopCapture();if(objectUrl)URL.revokeObjectURL(objectUrl)});
 })();
@@ -1400,14 +1400,4 @@ applyAll();
  setMode('voice');
 })();
 
-// Tap a circular video note to open a larger, truly circular playback view.
-function openCircleViewer(source){
- const overlay=h('div','circle-viewer'),video=h('video'),close=h('button','circle-viewer-close','×');
- video.src=source.currentSrc||source.src;video.controls=true;video.playsInline=true;video.autoplay=true;video.loop=false;
- close.type='button';close.setAttribute('aria-label','Закрыть просмотр');
- const done=()=>{video.pause();video.removeAttribute('src');video.load();overlay.remove()};
- close.onclick=done;overlay.onclick=e=>{if(e.target===overlay)done()};
- overlay.append(video,close);document.body.append(overlay);video.play().catch(()=>{});
- const key=e=>{if(e.key==='Escape'){done();removeEventListener('keydown',key)}};
- addEventListener('keydown',key);close.addEventListener('click',()=>removeEventListener('keydown',key),{once:true});
-}
+// Кружок увеличивается прямо в ленте чата; отдельный полноэкранный просмотр не открывается.
