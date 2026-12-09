@@ -31,7 +31,7 @@ async function pollNotifications(){
 }
 const contactPrefs=readStoredJSON('zero_contact_prefs',{},v=>v!==null&&typeof v==='object'&&!Array.isArray(v));
 const hiddenMessages=readStoredJSON('zero_hidden_messages',[],Array.isArray);
-const savePrefs=()=>{if(!storageSet('zero_contact_prefs',JSON.stringify(contactPrefs)))throw Error('Не удалось сохранить настройки на этом устройстве')};
+const savePrefs=()=>{if(!storageSet('zero_contact_prefs',JSON.stringify(contactPrefs)))toast('Не удалось сохранить настройки на этом устройстве')};
 const nm=u=>u.isSaved?'Сохранённое':(contactPrefs[u.id]?.name||u.display_name||u.username);
 function onlineNow(u){if(u&&u.id===me?.id)return true;if(u.is_online!==undefined)return !!u.is_online;let raw=String(u.last_seen||'').trim();if(!raw)return false;if(!/[zZ]|[+-]\d{2}:?\d{2}$/.test(raw))raw=raw.replace(' ','T')+'Z';else raw=raw.replace(' ','T').replace(/([+-]\d{2})$/, '$1:00');const t=Date.parse(raw);return Number.isFinite(t)&&Date.now()-t<60000}
 function ownPresenceText(){const online=onlineNow(myProf||{});const p=myProf||{};return online?(p.online_text||'В сети'):(p.offline_text||'Не в сети')}
