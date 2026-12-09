@@ -298,21 +298,24 @@ function animateAuthTabShards(fromTab,toTab){
  if(document.documentElement.classList.contains('zero-no-animations')||(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches))return;
  tabs.classList.add('shard-transition');
  const layer=document.createElement('div');layer.className='tab-shard-layer';layer.setAttribute('aria-hidden','true');tabs.appendChild(layer);
- const base=tabs.getBoundingClientRect(),a=fromTab.getBoundingClientRect(),b=toTab.getBoundingClientRect(),label=fromTab.textContent.trim(),style=getComputedStyle(fromTab),w=a.width,h=a.height,cx=w/2,cy=h/2;
- const outer=[],inner=[],count=13;
- for(let i=0;i<count;i++){const angle=2*Math.PI*i/count-Math.PI/2+(Math.random()-.5)*.12,rad=.43+Math.random()*.065;outer.push({x:cx+Math.cos(angle)*w*rad,y:cy+Math.sin(angle)*h*rad});const ia=angle+(Math.random()-.5)*.09,ir=.17+Math.random()*.13;inner.push({x:cx+Math.cos(ia)*w*ir,y:cy+Math.sin(ia)*h*ir})}
- const pieces=[];
- const add=poly=>{
-  const minX=Math.min(...poly.map(p=>p.x)),maxX=Math.max(...poly.map(p=>p.x)),minY=Math.min(...poly.map(p=>p.y)),maxY=Math.max(...poly.map(p=>p.y)),pw=Math.max(2,maxX-minX),ph=Math.max(2,maxY-minY),el=document.createElement('i');
-  el.className='tab-shard fly';el.style.left=(a.left-base.left+minX)+'px';el.style.top=(a.top-base.top+minY)+'px';el.style.width=pw+'px';el.style.height=ph+'px';el.style.setProperty('--shape',poly.map(p=>`${((p.x-minX)/pw*100).toFixed(2)}% ${((p.y-minY)/ph*100).toFixed(2)}%`).join(','));
-  const text=document.createElement('span');text.textContent=label;text.style.cssText=`position:absolute;left:${-minX}px;top:${-minY}px;width:${w}px;height:${h}px;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-family:${style.fontFamily};font-size:${style.fontSize};font-weight:${style.fontWeight};letter-spacing:${style.letterSpacing};line-height:${style.lineHeight};color:#fff;text-shadow:0 1px 3px rgba(20,8,50,.5);`;el.appendChild(text);
-  const px=poly.reduce((n,p)=>n+p.x,0)/poly.length,py=poly.reduce((n,p)=>n+p.y,0)/poly.length,angle=Math.atan2(py-cy,px-cx),distance=52+Math.random()*75,rotation=(Math.random()-.5)*44;
-  el.style.setProperty('--dx',(b.left-a.left)+'px');el.style.setProperty('--dy',(b.top-a.top)+'px');el.style.setProperty('--liftx',(Math.cos(angle)*distance).toFixed(2)+'px');el.style.setProperty('--lifty',(Math.sin(angle)*distance).toFixed(2)+'px');el.style.setProperty('--liftz',(25+Math.random()*75).toFixed(0)+'px');el.style.setProperty('--tilt',rotation.toFixed(1)+'deg');el.style.setProperty('--rx',((Math.random()-.5)*50).toFixed(1)+'deg');el.style.setProperty('--ry',((Math.random()-.5)*50).toFixed(1)+'deg');
+ const base=tabs.getBoundingClientRect(),a=fromTab.getBoundingClientRect(),b=toTab.getBoundingClientRect(),label=fromTab.textContent.trim(),style=getComputedStyle(fromTab),w=a.width,h=a.height;
+ const pieces=[],count=8;
+ for(let i=0;i<count;i++){
+  const x0=w*i/count,x1=w*(i+1)/count,mid=(x0+x1)/2;
+  const j1=(Math.random()-.5)*h*.22,j2=(Math.random()-.5)*h*.22;
+  const poly=[{x:x0,y:0},{x:x1,y:0},{x:x1,y:h*.34+j1},{x:x1,y:h},{x:x0,y:h},{x:x0,y:h*.64+j2}];
+  const minX=x0,minY=0,pw=x1-x0,ph=h,el=document.createElement('i');
+  el.className='tab-shard fly';el.style.left=(a.left-base.left+minX)+'px';el.style.top=(a.top-base.top)+'px';el.style.width=pw+'px';el.style.height=ph+'px';
+  el.style.setProperty('--shape',poly.map(p=>`${((p.x-minX)/pw*100).toFixed(2)}% ${(p.y/ph*100).toFixed(2)}%`).join(','));
+  const text=document.createElement('span');text.textContent=label;text.style.cssText=`position:absolute;left:${-minX}px;top:0;width:${w}px;height:${h}px;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-family:${style.fontFamily};font-size:${style.fontSize};font-weight:${style.fontWeight};letter-spacing:${style.letterSpacing};line-height:${style.lineHeight};color:#fff;`;el.appendChild(text);
+  const direction=(i-(count-1)/2)/((count-1)/2),lift=(Math.random()*5+5)*(direction||((i%2)?1:-1));
+  el.style.setProperty('--dx',(b.left-a.left)+'px');el.style.setProperty('--dy',(b.top-a.top)+'px');
+  el.style.setProperty('--liftx',(direction*9+(Math.random()-.5)*3).toFixed(2)+'px');el.style.setProperty('--lifty',lift.toFixed(2)+'px');
+  el.style.setProperty('--tilt',((Math.random()-.5)*3.2).toFixed(2)+'deg');
   layer.appendChild(el);pieces.push(el)
- };
- for(let i=0;i<count;i++){const n=(i+1)%count,mid={x:(inner[i].x+inner[n].x)/2+(Math.random()-.5)*8,y:(inner[i].y+inner[n].y)/2+(Math.random()-.5)*8},split={x:(outer[i].x+outer[n].x+inner[i].x+inner[n].x)/4+(Math.random()-.5)*12,y:(outer[i].y+outer[n].y+inner[i].y+inner[n].y)/4+(Math.random()-.5)*12};add([{x:cx,y:cy},inner[i],mid]);add([{x:cx,y:cy},mid,inner[n]]);add([inner[i],outer[i],split]);add([inner[i],split,inner[n]]);add([split,outer[i],outer[n]]);add([split,outer[n],inner[n]])}
+ }
  let ended=0,cleaned=false;const cleanup=()=>{if(cleaned)return;cleaned=true;layer.remove();tabs.classList.remove('shard-transition')};
- layer.addEventListener('animationend',e=>{if(e.target.classList.contains('tab-shard')&&++ended>=pieces.length)cleanup()});window.setTimeout(cleanup,2250)
+ layer.addEventListener('animationend',e=>{if(e.target.classList.contains('tab-shard')&&++ended>=pieces.length)cleanup()});window.setTimeout(cleanup,3100)
 }
 function mode(v){if(register===v)return;const fromTab=register?$('regTab'):$('loginTab'),toTab=v?$('regTab'):$('loginTab');animateAuthTabShards(fromTab,toTab);register=v;$('tabs').dataset.mode=v?'register':'login';$('loginTab').classList.toggle('active',!v);$('regTab').classList.toggle('active',v);$('authBtn').firstElementChild.textContent=v?'Создать аккаунт':'Войти';$('authTitle').textContent=v?'Создай аккаунт':'С возвращением';$('authSub').textContent=v?'Это займёт меньше минуты':'Войди, чтобы продолжить общение';$('password').autocomplete=v?'new-password':'current-password';$('error').textContent='';const f=$('authHead');f.classList.remove('swap');void f.offsetWidth;f.classList.add('swap');$('forgotLink').classList.toggle('hidden',v);$('regEmailBox').classList.toggle('hidden',!v);$('regEmail').required=v;$('username').maxLength=v?20:254;$('username').placeholder=v?'Придумай имя пользователя':'Имя пользователя или почта';$('usernameLabel').textContent=v?'Имя пользователя':'Имя или почта'}
 $('loginTab').onclick=()=>mode(false);$('regTab').onclick=()=>mode(true);
