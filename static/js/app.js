@@ -472,7 +472,7 @@ function renderAttachment(msg,el){
     wrap.append(img);el.append(wrap);loadImage();
   }else if(a.kind==='video'){
     const isCircle=/^circle-/.test(a.filename||'');
-    if(isCircle){const wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶');v.preload='metadata';v.playsInline=true;play.type='button';play.setAttribute('aria-label','Воспроизвести видеосообщение');play.onclick=async()=>{if(v.paused){try{await v.play()}catch(e){toast('Не удалось воспроизвести видео')}}else v.pause()};v.onplay=()=>play.textContent='Ⅱ';v.onpause=()=>play.textContent='▶';v.onended=()=>play.textContent='▶';mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b)}).catch(()=>{play.textContent='!'});wrap.append(v,play);el.append(wrap)}
+    if(isCircle){const wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶');v.preload='metadata';v.playsInline=true;play.type='button';play.setAttribute('aria-label','Воспроизвести видеосообщение');play.onclick=async()=>{if(v.paused){try{await v.play()}catch(e){toast('Не удалось воспроизвести видео')}}else v.pause()};v.onplay=()=>play.textContent='Ⅱ';v.onpause=()=>play.textContent='▶';v.onended=()=>play.textContent='▶';mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b)}).catch(()=>{play.textContent='!'});wrap.append(v,play);wrap.addEventListener("click",e=>{if(e.target!==play&&v.src)openCircleViewer(v)});el.append(wrap)}
     else{const v=h('video','media-video');v.controls=true;v.preload='metadata';v.playsInline=true;v.classList.add('uploading');mediaFetch(a.id).then(b=>{v.src=URL.createObjectURL(b);v.classList.remove('uploading')}).catch(()=>{});el.append(v)}
   }else if(a.kind==='audio'){renderVoicePlayer(a,el)}
   else{
@@ -714,7 +714,7 @@ $('fileBtn').onclick=()=>selected&&$('fileInput').click();
  $('circleCancel').onclick=discard;$('circleRetake').onclick=retake;
  $('circleSend').onclick=()=>{if(!blob||!selected)return;const receiver=selected.id,file=new File([blob],'circle-'+Date.now()+(blob.type.includes('mp4')?'.mp4':'.webm'),{type:blob.type||'video/webm'}),box=$('messages'),el=h('div','msg mine pending uploading'),wrap=h('div','circle-message'),v=h('video'),play=h('button','circle-play','▶'),localUrl=URL.createObjectURL(blob);
   v.src=localUrl;v.playsInline=true;v.preload='metadata';v.muted=false;play.type='button';play.setAttribute('aria-label','Воспроизвести видеосообщение');play.onclick=async()=>{if(v.paused){try{await v.play()}catch(e){toast('Не удалось воспроизвести видео')}}else v.pause()};v.onplay=()=>play.textContent='Ⅱ';v.onpause=()=>play.textContent='▶';v.onended=()=>play.textContent='▶';
-  wrap.append(v,play);el.dataset.localPreviewUrl=localUrl;el.append(wrap,h('div','tm','Подготовка к отправке'));box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight;discard();uploadMedia(file,receiver,cid(),el).then(ok=>{if(ok&&el.dataset.localPreviewUrl){URL.revokeObjectURL(el.dataset.localPreviewUrl);delete el.dataset.localPreviewUrl}});
+  wrap.append(v,play);wrap.addEventListener("click",e=>{if(e.target!==play&&v.src)openCircleViewer(v)});el.dataset.localPreviewUrl=localUrl;el.append(wrap,h('div','tm','Подготовка к отправке'));box.querySelector('.note')?.remove();box.append(el);box.scrollTop=box.scrollHeight;discard();uploadMedia(file,receiver,cid(),el).then(ok=>{if(ok&&el.dataset.localPreviewUrl){URL.revokeObjectURL(el.dataset.localPreviewUrl);delete el.dataset.localPreviewUrl}});
  };
  overlay.addEventListener('click',e=>{if(e.target===overlay)discard()});addEventListener('pagehide',()=>{stopClock();stopCapture();if(objectUrl)URL.revokeObjectURL(objectUrl)});
 })();
@@ -1383,3 +1383,31 @@ const sideTop=document.querySelector('.side-top');if(sideTop)sideTop.append(mk('
 const dh=document.querySelector('.dhead');if(dh){const b=mk('themeChatBtn',()=>openStudio(selected?'c':'g'));b.style.marginLeft='auto';dh.append(b)}
 applyAll();
 })();
+
+
+// Unified recorder control: tap records the selected mode; press and hold opens mode choice.
+(()=>{
+ const button=$('recordBtn'),menu=$('recordModeMenu');if(!button||!menu)return;
+ let mode='voice',holdTimer=0,openedByHold=false,pointerDown=false;
+ const setMode=value=>{mode=value;button.classList.toggle('is-circle',mode==='circle');button.innerHTML=mode==='voice'?'<svg class="ic"><use href="#i-mic"/></svg>':'<span aria-hidden="true">●</span>';button.setAttribute('aria-label',mode==='voice'?'Записать голосовое сообщение':'Записать видеокружок');button.title=(mode==='voice'?'Голосовое':'Видеокружок')+' · удерживай для выбора режима';menu.classList.add('hidden')};
+ const showMenu=()=>{menu.classList.remove('hidden');openedByHold=true};
+ button.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button!==0)return;pointerDown=true;openedByHold=false;holdTimer=setTimeout(()=>{if(pointerDown)showMenu()},480)});
+ const cancelHold=()=>{pointerDown=false;clearTimeout(holdTimer)};
+ button.addEventListener('pointerup',cancelHold);button.addEventListener('pointercancel',cancelHold);button.addEventListener('contextmenu',e=>{e.preventDefault();showMenu()});
+ button.addEventListener('click',e=>{if(openedByHold){e.preventDefault();openedByHold=false;return}if(!menu.classList.contains('hidden')){menu.classList.add('hidden');return}$(mode==='voice'?'voiceBtn':'circleBtn').click()});
+ menu.querySelectorAll('[data-record-mode]').forEach(item=>item.addEventListener('click',()=>setMode(item.dataset.recordMode)));
+ document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)&&e.target!==button)menu.classList.add('hidden')});
+ setMode('voice');
+})();
+
+// Tap a circular video note to open a larger, truly circular playback view.
+function openCircleViewer(source){
+ const overlay=h('div','circle-viewer'),video=h('video'),close=h('button','circle-viewer-close','×');
+ video.src=source.currentSrc||source.src;video.controls=true;video.playsInline=true;video.autoplay=true;video.loop=false;
+ close.type='button';close.setAttribute('aria-label','Закрыть просмотр');
+ const done=()=>{video.pause();video.removeAttribute('src');video.load();overlay.remove()};
+ close.onclick=done;overlay.onclick=e=>{if(e.target===overlay)done()};
+ overlay.append(video,close);document.body.append(overlay);video.play().catch(()=>{});
+ const key=e=>{if(e.key==='Escape'){done();removeEventListener('keydown',key)}};
+ addEventListener('keydown',key);close.addEventListener('click',()=>removeEventListener('keydown',key),{once:true});
+}
