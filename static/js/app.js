@@ -294,82 +294,25 @@ async function api(url,opt={}){const hd={'Content-Type':'application/json'};if(t
 let d=await r.json().catch(()=>({error:'Ошибка сервера'}));if(!r.ok){if(r.status===401&&token&&!url.startsWith('/api/log'))logoutLocal();throw Error(d.error||'Ошибка')}return d}
 const skUsers=n=>'<div class="person sk"><div class="av"></div><div class="lines"><i></i><i></i></div></div>'.repeat(n);
 function animateAuthTabShards(fromTab,toTab){
- const tabs=$('tabs');
- tabs.querySelectorAll('.tab-shard-layer').forEach(n=>n.remove());
+ const tabs=$('tabs');tabs.querySelectorAll('.tab-shard-layer').forEach(n=>n.remove());
  if(document.documentElement.classList.contains('zero-no-animations')||(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches))return;
  tabs.classList.add('shard-transition');
- const layer=document.createElement('div');
- layer.className='tab-shard-layer';
- layer.setAttribute('aria-hidden','true');
- tabs.appendChild(layer);
-
- const base=tabs.getBoundingClientRect(),a=fromTab.getBoundingClientRect(),b=toTab.getBoundingClientRect();
- // A compact 4x2 layout: fewer, similarly sized glass pieces.
- const cols=4,rows=2,points=[];
- const label=fromTab.textContent.trim();
- const labelStyle=getComputedStyle(fromTab);
- for(let r=0;r<=rows;r++){
-  points[r]=[];
-  for(let c=0;c<=cols;c++){
-   const edge=c===0||c===cols||r===0||r===rows;
-   const jx=edge?0:(Math.random()-.5)*a.width*.045;
-   const jy=edge?0:(Math.random()-.5)*a.height*.10;
-   points[r][c]={x:c*a.width/cols+jx,y:r*a.height/rows+jy};
-  }
- }
- const fragments=[];
- const scatterDistance=112;
- let index=0;
- for(let r=0;r<rows;r++){
-  for(let c=0;c<cols;c++){
-   const poly=[points[r][c],points[r][c+1],points[r+1][c+1],points[r+1][c]];
-   const minX=Math.min(...poly.map(p=>p.x)),maxX=Math.max(...poly.map(p=>p.x));
-   const minY=Math.min(...poly.map(p=>p.y)),maxY=Math.max(...poly.map(p=>p.y));
-   const w=Math.max(2,maxX-minX),h=Math.max(2,maxY-minY);
-   const el=document.createElement('i');
-   el.className='tab-shard fly';
-   el.style.left=(a.left-base.left+minX)+'px';
-   el.style.top=(a.top-base.top+minY)+'px';
-   el.style.width=w+'px';el.style.height=h+'px';
-   const shape=poly.map(p=>`${((p.x-minX)/w*100).toFixed(2)}% ${((p.y-minY)/h*100).toFixed(2)}%`).join(',');
-   el.style.setProperty('--shape',shape);
-
-   // The same label is clipped by each fragment, so its letters break with the glass.
-   const text=document.createElement('span');
-   text.textContent=label;
-   text.style.cssText=`position:absolute;left:${-minX}px;top:${-minY}px;width:${a.width}px;height:${a.height}px;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-family:${labelStyle.fontFamily};font-size:${labelStyle.fontSize};font-weight:${labelStyle.fontWeight};letter-spacing:${labelStyle.letterSpacing};line-height:${labelStyle.lineHeight};color:#fff;text-shadow:0 1px 2px rgba(20,8,50,.42);`;
-   el.appendChild(text);
-
-   // Every shard travels the same radial distance away from the button centre.
-   const cx=(minX+maxX)/2-a.width/2;
-   const cy=(minY+maxY)/2-a.height/2;
-   const angle=Math.atan2(cy,cx);
-   const outwardX=Math.cos(angle)*scatterDistance;
-   const outwardY=Math.sin(angle)*scatterDistance;
-   const rotation=(index%2===0?1:-1)*(8+(index%3)*3);
-   const tx=b.left-a.left,ty=b.top-a.top;
-   el.style.setProperty('--dx',tx+'px');
-   el.style.setProperty('--dy',ty+'px');
-   el.style.setProperty('--liftx',outwardX.toFixed(2)+'px');
-   el.style.setProperty('--lifty',outwardY.toFixed(2)+'px');
-   el.style.setProperty('--liftz','54px');
-   el.style.setProperty('--tilt',rotation+'deg');
-   el.style.setProperty('--rx',(rotation*.7)+'deg');
-   el.style.setProperty('--ry',(-rotation*.8)+'deg');
-   layer.appendChild(el);
-   fragments.push(el);
-   index++;
-  }
- }
- let ended=0,cleaned=false;
- const cleanup=()=>{if(cleaned)return;cleaned=true;layer.remove();tabs.classList.remove('shard-transition')};
- layer.addEventListener('animationend',e=>{
-  if(e.target.classList.contains('tab-shard')){
-   ended++;
-   if(ended>=fragments.length)cleanup();
-  }
- });
- window.setTimeout(cleanup,2250);
+ const layer=document.createElement('div');layer.className='tab-shard-layer';layer.setAttribute('aria-hidden','true');tabs.appendChild(layer);
+ const base=tabs.getBoundingClientRect(),a=fromTab.getBoundingClientRect(),b=toTab.getBoundingClientRect(),label=fromTab.textContent.trim(),style=getComputedStyle(fromTab),w=a.width,h=a.height,cx=w/2,cy=h/2;
+ const outer=[],inner=[],count=13;
+ for(let i=0;i<count;i++){const angle=2*Math.PI*i/count-Math.PI/2+(Math.random()-.5)*.12,rad=.43+Math.random()*.065;outer.push({x:cx+Math.cos(angle)*w*rad,y:cy+Math.sin(angle)*h*rad});const ia=angle+(Math.random()-.5)*.09,ir=.17+Math.random()*.13;inner.push({x:cx+Math.cos(ia)*w*ir,y:cy+Math.sin(ia)*h*ir})}
+ const pieces=[];
+ const add=poly=>{
+  const minX=Math.min(...poly.map(p=>p.x)),maxX=Math.max(...poly.map(p=>p.x)),minY=Math.min(...poly.map(p=>p.y)),maxY=Math.max(...poly.map(p=>p.y)),pw=Math.max(2,maxX-minX),ph=Math.max(2,maxY-minY),el=document.createElement('i');
+  el.className='tab-shard fly';el.style.left=(a.left-base.left+minX)+'px';el.style.top=(a.top-base.top+minY)+'px';el.style.width=pw+'px';el.style.height=ph+'px';el.style.setProperty('--shape',poly.map(p=>`${((p.x-minX)/pw*100).toFixed(2)}% ${((p.y-minY)/ph*100).toFixed(2)}%`).join(','));
+  const text=document.createElement('span');text.textContent=label;text.style.cssText=`position:absolute;left:${-minX}px;top:${-minY}px;width:${w}px;height:${h}px;display:flex;align-items:center;justify-content:center;white-space:nowrap;font-family:${style.fontFamily};font-size:${style.fontSize};font-weight:${style.fontWeight};letter-spacing:${style.letterSpacing};line-height:${style.lineHeight};color:#fff;text-shadow:0 1px 3px rgba(20,8,50,.5);`;el.appendChild(text);
+  const px=poly.reduce((n,p)=>n+p.x,0)/poly.length,py=poly.reduce((n,p)=>n+p.y,0)/poly.length,angle=Math.atan2(py-cy,px-cx),distance=52+Math.random()*75,rotation=(Math.random()-.5)*44;
+  el.style.setProperty('--dx',(b.left-a.left)+'px');el.style.setProperty('--dy',(b.top-a.top)+'px');el.style.setProperty('--liftx',(Math.cos(angle)*distance).toFixed(2)+'px');el.style.setProperty('--lifty',(Math.sin(angle)*distance).toFixed(2)+'px');el.style.setProperty('--liftz',(25+Math.random()*75).toFixed(0)+'px');el.style.setProperty('--tilt',rotation.toFixed(1)+'deg');el.style.setProperty('--rx',((Math.random()-.5)*50).toFixed(1)+'deg');el.style.setProperty('--ry',((Math.random()-.5)*50).toFixed(1)+'deg');
+  layer.appendChild(el);pieces.push(el)
+ };
+ for(let i=0;i<count;i++){const n=(i+1)%count,mid={x:(inner[i].x+inner[n].x)/2+(Math.random()-.5)*8,y:(inner[i].y+inner[n].y)/2+(Math.random()-.5)*8},split={x:(outer[i].x+outer[n].x+inner[i].x+inner[n].x)/4+(Math.random()-.5)*12,y:(outer[i].y+outer[n].y+inner[i].y+inner[n].y)/4+(Math.random()-.5)*12};add([{x:cx,y:cy},inner[i],mid]);add([{x:cx,y:cy},mid,inner[n]]);add([inner[i],outer[i],split]);add([inner[i],split,inner[n]]);add([split,outer[i],outer[n]]);add([split,outer[n],inner[n]])}
+ let ended=0,cleaned=false;const cleanup=()=>{if(cleaned)return;cleaned=true;layer.remove();tabs.classList.remove('shard-transition')};
+ layer.addEventListener('animationend',e=>{if(e.target.classList.contains('tab-shard')&&++ended>=pieces.length)cleanup()});window.setTimeout(cleanup,2250)
 }
 function mode(v){if(register===v)return;const fromTab=register?$('regTab'):$('loginTab'),toTab=v?$('regTab'):$('loginTab');animateAuthTabShards(fromTab,toTab);register=v;$('tabs').dataset.mode=v?'register':'login';$('loginTab').classList.toggle('active',!v);$('regTab').classList.toggle('active',v);$('authBtn').firstElementChild.textContent=v?'Создать аккаунт':'Войти';$('authTitle').textContent=v?'Создай аккаунт':'С возвращением';$('authSub').textContent=v?'Это займёт меньше минуты':'Войди, чтобы продолжить общение';$('password').autocomplete=v?'new-password':'current-password';$('error').textContent='';const f=$('authHead');f.classList.remove('swap');void f.offsetWidth;f.classList.add('swap');$('forgotLink').classList.toggle('hidden',v);$('regEmailBox').classList.toggle('hidden',!v);$('regEmail').required=v;$('username').maxLength=v?20:254;$('username').placeholder=v?'Придумай имя пользователя':'Имя пользователя или почта';$('usernameLabel').textContent=v?'Имя пользователя':'Имя или почта'}
 $('loginTab').onclick=()=>mode(false);$('regTab').onclick=()=>mode(true);
