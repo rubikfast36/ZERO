@@ -60,55 +60,79 @@ MAX_PASSWORD = 200
 MIN_USERNAME = 3
 MAX_USERNAME = 32
 
-SMTP_HOST = os.environ.get(
+# =============================================
+# ZERO Aurora — настройки SMTP
+# Совместимость с ZERO v0.19
+# =============================================
+
+def env_value(*names, default=""):
+    for name in names:
+        value = os.environ.get(name)
+
+        if value is not None and value.strip():
+            return value.strip()
+
+    return default
+
+
+SMTP_HOST = env_value(
     "ZERO_SMTP_HOST",
-    "",
-).strip()
-
-SMTP_USER = os.environ.get(
-    "ZERO_SMTP_USER",
-    "",
-).strip()
-
-SMTP_PASSWORD = os.environ.get(
-    "ZERO_SMTP_PASSWORD",
-    "",
+    "SMTP_HOST",
+    default="smtp.gmail.com",
 )
 
-SMTP_FROM = os.environ.get(
+SMTP_USER = env_value(
+    "ZERO_SMTP_USER",
+    "SMTP_USER",
+)
+
+SMTP_PASSWORD = (
+    os.environ.get("ZERO_SMTP_PASSWORD")
+    or os.environ.get("SMTP_PASSWORD")
+    or ""
+)
+
+SMTP_FROM = env_value(
     "ZERO_SMTP_FROM",
-    SMTP_USER,
-).strip()
+    "SMTP_FROM",
+    default=SMTP_USER,
+)
 
-SMTP_NAME = os.environ.get(
+SMTP_NAME = env_value(
     "ZERO_SMTP_NAME",
-    "ZERO Aurora",
-).strip()
-
-SMTP_MODE = os.environ.get(
-    "ZERO_SMTP_MODE",
-    "ssl",
-).strip().lower()
+    "SMTP_NAME",
+    default="ZERO Aurora",
+)
 
 try:
     SMTP_PORT = int(
-        os.environ.get(
+        env_value(
             "ZERO_SMTP_PORT",
-            "465",
+            "SMTP_PORT",
+            default="465",
         )
     )
 except ValueError:
     SMTP_PORT = 0
 
-MAIL_SECRET = os.environ.get(
-    "ZERO_MAIL_SECRET",
-    "",
-).strip()
+SMTP_MODE = env_value(
+    "ZERO_SMTP_MODE",
+    "SMTP_MODE",
+    default=(
+        "starttls"
+        if SMTP_PORT == 587
+        else "ssl"
+    ),
+).lower()
 
-PUBLIC_URL = os.environ.get(
+MAIL_SECRET = env_value(
+    "ZERO_MAIL_SECRET",
+)
+
+PUBLIC_URL = env_value(
     "ZERO_PUBLIC_URL",
-    "",
-).strip().rstrip("/")
+    "PUBLIC_URL",
+).rstrip("/")
 
 
 # =============================================
