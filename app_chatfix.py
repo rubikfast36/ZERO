@@ -1,5455 +1,3244 @@
-# ============================================================
-# ZERO 1.0 — REBORN
-# Python / Flask / SQLite
-# ============================================================
+"""
+ZERO v0.20 — Aurora
+Main Flask application.
+"""
 
 import os
 import re
+import json
 import time
-import uuid
-import sqlite3
+import math
 import secrets
-from pathlib import Path
+import threading
+
+from collections import deque
+from datetime import datetime, timezone
 from functools import wraps
-from datetime import timedelta
 
 from flask import (
     Flask,
+    g,
     request,
     jsonify,
-    session,
-    g,
-    send_file,
-    Response
+    render_template,
 )
 
-from werkzeug.security import (
-    generate_password_hash,
-    check_password_hash
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash
+
+from zero_database import (
+    PG,
+    DB_ERRORS,
+    db,
+    one,
+    many,
+    transaction,
+    insert_id,
+    utc_now,
+    register_database,
 )
 
-from werkzeug.utils import secure_filename
+from zero_features import (
+    blocked,
+    event,
+    conversation_event,
+    add_message_features,
+    register_features,
+)
+
+from zero_mail import register_mail
+from zero_media import register_media, delete_media_files
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
+VERSION = "0.20"
+CODENAME = "Aurora"
 
-BASE = Path(__file__).resolve().parent
-
-DATA = BASE / "zero_reborn_data"
-UPLOADS = DATA / "uploads"
-
-DATA.mkdir(exist_ok=True, mode=0o700)
-UPLOADS.mkdir(exist_ok=True, mode=0o700)
-
-DATABASE = DATA / "zero_reborn.db"
-
-SECRET_FILE = DATA / "secret.key"
-
-if not SECRET_FILE.exists():
-    try:
-        with SECRET_FILE.open("x") as f:
-            f.write(secrets.token_hex(48))
-        os.chmod(SECRET_FILE, 0o600)
-    except FileExistsError:
-        pass
+MAX_MESSAGE_LENGTH = 2000
+MAX_MEDIA_BYTES = 25 * 1024 * 1024
 
 app = Flask(__name__)
 
 app.config.update(
-    SECRET_KEY=os.environ.get("ZERO_SECRET_KEY")
-    or SECRET_FILE.read_text().strip(),
-
-    MAX_CONTENT_LENGTH=32 * 1024 * 1024,
-
-    SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SAMESITE="Lax",
-
-    SESSION_COOKIE_SECURE=(
-        os.environ.get("ZERO_HTTPS") == "1"
-    ),
-
-    PERMANENT_SESSION_LIFETIME=timedelta(days=14)
+    MAX_CONTENT_LENGTH=MAX_MEDIA_BYTES + 1024 * 1024,
+    JSON_SORT_KEYS=False,
+    TEMPLATES_AUTO_RELOAD=False,
 )
 
+app.json.ensure_ascii = False
 
-# ============================================================
-# DATABASE
-# ============================================================
-
-def db():
-    if "db" not in g:
-        g.db = sqlite3.connect(
-            DATABASE,
-            timeout=15
-        )
-
-        g.db.row_factory = sqlite3.Row
-
-        g.db.execute("PRAGMA foreign_keys=ON")
-        g.db.execute("PRAGMA busy_timeout=15000")
-
-    return g.db
+register_database(app)
 
 
-@app.teardown_appcontext
-def close_database(error=None):
-    connection = g.pop("db", None)
-
-    if connection:
-        connection.close()
-
-
-def init_database():
-    connection = sqlite3.connect(DATABASE)
-
-    connection.execute("PRAGMA journal_mode=WAL")
-
-    connection.executescript("""
-    PRAGMA foreign_keys=ON;
-
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-        username TEXT NOT NULL
-            UNIQUE COLLATE NOCASE,
-
-        password TEXT NOT NULL,
-
-        display_name TEXT NOT NULL,
-        bio TEXT DEFAULT '',
-        status TEXT DEFAULT '',
-
-        theme TEXT DEFAULT 'nebula',
-
-        created_at INTEGER NOT NULL,
-        last_seen INTEGER DEFAULT 0
-    );
-
-    CREATE TABLE IF NOT EXISTS messages (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-
-        sender_id INTEGER NOT NULL,
-        receiver_id INTEGER NOT NULL,
-
-        body TEXT DEFAULT '',
-
-        reply_id INTEGER,
-
-        attachment TEXT,
-        filename TEXT,
-        kind TEXT,
-
-        created_at INTEGER NOT NULL,
-
-        edited INTEGER DEFAULT 0,
-        is_read INTEGER DEFAULT 0,
-
-        client_id TEXT,
-
-        FOREIGN KEY(sender_id) REFERENCES users(id),
-        FOREIGN KEY(receiver_id) REFERENCES users(id),
-
-        FOREIGN KEY(reply_id)
-            REFERENCES messages(id)
-            ON DELETE SET NULL,
-
-        UNIQUE(sender_id, client_id)
-    );
-
-    CREATE TABLE IF NOT EXISTS reactions (
-        message_id INTEGER,
-        user_id INTEGER,
-        emoji TEXT NOT NULL,
-
-        PRIMARY KEY(message_id, user_id),
-
-        FOREIGN KEY(message_id)
-            REFERENCES messages(id)
-            ON DELETE CASCADE,
-
-        FOREIGN KEY(user_id)
-            REFERENCES users(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS marks (
-        user_id INTEGER,
-        message_id INTEGER,
-        kind TEXT,
-
-        PRIMARY KEY(user_id, message_id, kind),
-
-        FOREIGN KEY(user_id)
-            REFERENCES users(id),
-
-        FOREIGN KEY(message_id)
-            REFERENCES messages(id)
-            ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS blocks (
-        user_id INTEGER,
-        target_id INTEGER,
-
-        PRIMARY KEY(user_id, target_id),
-
-        FOREIGN KEY(user_id)
-            REFERENCES users(id),
-
-        FOREIGN KEY(target_id)
-            REFERENCES users(id)
-    );
-
-    CREATE TABLE IF NOT EXISTS typing (
-        user_id INTEGER,
-        target_id INTEGER,
-        updated INTEGER,
-
-        PRIMARY KEY(user_id, target_id),
-
-        FOREIGN KEY(user_id)
-            REFERENCES users(id),
-
-        FOREIGN KEY(target_id)
-            REFERENCES users(id)
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_messages_chat
-        ON messages(sender_id, receiver_id, id);
-
-    CREATE INDEX IF NOT EXISTS idx_messages_unread
-        ON messages(receiver_id, is_read);
-
-    """)
-
-    connection.commit()
-    connection.close()
-
-
-init_database()
-
-
-# ============================================================
-# HELPERS
-# ============================================================
-
-def now():
-    return int(time.time())
-
+# =============================================
+# Общие функции
+# =============================================
 
 def error(text, status=400):
     return jsonify(error=text), status
 
 
-def current_user():
-    return session.get("uid")
-
-
 def payload():
     data = request.get_json(silent=True)
 
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+
+    return data
 
 
-def clean_text(value, limit):
+def uid():
+    return int(g.user["id"])
+
+
+def clean_text(value):
     if not isinstance(value, str):
         return ""
 
-    return value.strip()[:limit]
+    return " ".join(value.split())
 
 
-def integer(value):
+def safe_int(value, default=0):
     try:
-        result = int(value)
-
-        if 0 < result < 2**63:
-            return result
-
-    except (TypeError, ValueError, OverflowError):
-        pass
-
-    return None
+        return int(value)
+    except (ValueError, TypeError, OverflowError):
+        return default
 
 
-def require_login(function):
-    @wraps(function)
-    def wrapper(*args, **kwargs):
-        if not current_user():
-            return error("Необходима авторизация", 401)
+def clamp(value, minimum, maximum, default):
+    try:
+        number = float(value)
 
-        return function(*args, **kwargs)
+        if not math.isfinite(number):
+            return default
 
-    return wrapper
+        return max(minimum, min(maximum, number))
 
-
-def user_exists(uid):
-    return db().execute(
-        "SELECT 1 FROM users WHERE id=?",
-        (uid,)
-    ).fetchone() is not None
+    except (ValueError, TypeError, OverflowError):
+        return default
 
 
-def blocked(a, b):
-    return db().execute("""
-        SELECT 1 FROM blocks
-        WHERE (user_id=? AND target_id=?)
-           OR (user_id=? AND target_id=?)
-    """, (a, b, b, a)).fetchone() is not None
+def valid_color(value, default):
+    if (
+        isinstance(value, str)
+        and re.fullmatch(r"#[0-9a-fA-F]{6}", value)
+    ):
+        return value.lower()
+
+    return default
 
 
-def accessible_message(mid):
-    uid = current_user()
-
-    return db().execute("""
-        SELECT * FROM messages
-        WHERE id=?
-        AND (sender_id=? OR receiver_id=?)
-    """, (mid, uid, uid)).fetchone()
+def client_ip():
+    return request.remote_addr or "unknown"
 
 
-def valid_reply(reply_id, uid, peer):
-    if not reply_id:
+# =============================================
+# Ограничение частоты запросов
+# =============================================
+
+_rate_store = {}
+_rate_lock = threading.Lock()
+
+
+def rate_ok(key, limit, window):
+    now = time.monotonic()
+
+    with _rate_lock:
+        bucket = _rate_store.get(key)
+
+        if bucket is None:
+            bucket = deque()
+            _rate_store[key] = bucket
+
+        while bucket and now - bucket[0] >= window:
+            bucket.popleft()
+
+        if len(bucket) >= limit:
+            return False
+
+        bucket.append(now)
+
+        if len(_rate_store) > 10000:
+            expired = [
+                k
+                for k, values in _rate_store.items()
+                if not values or now - values[-1] > 3600
+            ]
+
+            for old in expired:
+                _rate_store.pop(old, None)
+
         return True
 
-    return db().execute("""
-        SELECT 1 FROM messages
 
-        WHERE id=?
-
-        AND (
-            (sender_id=? AND receiver_id=?)
-            OR
-            (sender_id=? AND receiver_id=?)
-        )
-    """, (
-        reply_id, uid, peer, peer, uid
-    )).fetchone() is not None
+def too_many():
+    return error(
+        "Слишком много запросов. Подожди немного.",
+        429,
+    )
 
 
-@app.before_request
-def protect_api():
-    if request.path.startswith("/api/"):
-        if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-            if request.headers.get("X-Zero-Request") != "1":
-                return error("Недопустимый запрос", 403)
-
+# =============================================
+# Защитные HTTP-заголовки
+# =============================================
 
 @app.after_request
-def response_headers(response):
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["X-Frame-Options"] = "DENY"
-    response.headers["Referrer-Policy"] = "same-origin"
+def security_headers(response):
+
+    response.headers.setdefault(
+        "X-Content-Type-Options",
+        "nosniff",
+    )
+
+    response.headers.setdefault(
+        "X-Frame-Options",
+        "DENY",
+    )
+
+    response.headers.setdefault(
+        "Referrer-Policy",
+        "strict-origin-when-cross-origin",
+    )
+
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(self), microphone=(self), geolocation=()",
+    )
+
+    response.headers.setdefault(
+        "Cross-Origin-Resource-Policy",
+        "same-origin",
+    )
+
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' blob: data:; "
+        "connect-src 'self'; "
+        "font-src 'self'; "
+        "object-src 'none'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'",
+    )
 
     if request.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
+        response.headers["Cache-Control"] = (
+            "private, no-store"
+        )
 
     return response
 
 
-@app.errorhandler(413)
-def too_large(e):
-    return error("Файл слишком большой. Максимум 30 МБ", 413)
+# =============================================
+# Обработка ошибок
+# =============================================
+
+@app.errorhandler(Exception)
+def handle_exception(exc):
+
+    connection = g.get("db")
+
+    if connection is not None:
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+
+    if isinstance(exc, HTTPException):
+
+        messages = {
+            400: "Некорректный запрос",
+            401: "Войди в аккаунт заново",
+            403: "Доступ запрещён",
+            404: "Ничего не найдено",
+            405: "Метод не поддерживается",
+            413: "Файл слишком большой",
+            429: "Слишком много запросов",
+        }
+
+        if request.path.startswith("/api/"):
+            return error(
+                messages.get(
+                    exc.code,
+                    "Ошибка запроса",
+                ),
+                exc.code or 500,
+            )
+
+        return exc
+
+    app.logger.exception(
+        "Unhandled ZERO server error"
+    )
+
+    return error(
+        "Ошибка сервера. Попробуй ещё раз.",
+        500,
+    )
 
 
-# ============================================================
-# AUTHENTICATION
-# ============================================================
+# =============================================
+# Авторизация
+# =============================================
 
-@app.post("/api/register")
-def register():
-    data = payload()
+def auth_required(fn):
 
-    username = clean_text(
-        data.get("username"), 30
-    ).lower()
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
 
-    password = data.get("password", "")
-
-    if not re.fullmatch(r"[a-z0-9_]{3,24}", username):
-        return error(
-            "Имя: 3–24 символа, английские буквы, цифры и _"
+        header = request.headers.get(
+            "Authorization",
+            "",
         )
 
-    if not isinstance(password, str) or not 8 <= len(password) <= 128:
-        return error("Пароль должен содержать от 8 до 128 символов")
+        if not header.startswith("Bearer "):
+            return error(
+                "Необходима авторизация",
+                401,
+            )
+
+        token = header[7:].strip()
+
+        if not token or len(token) > 256:
+            return error(
+                "Войди в аккаунт заново",
+                401,
+            )
+
+        user = one(
+            """
+            SELECT
+                u.id,
+                u.username,
+                u.display_name,
+                u.show_custom_statuses,
+                u.privacy_online,
+                u.privacy_typing,
+                u.privacy_receipts,
+                u.notification_preview
+
+            FROM sessions s
+
+            JOIN users u
+                ON u.id=s.user_id
+
+            WHERE s.token=?
+            """,
+            (token,),
+        )
+
+        if not user:
+            return error(
+                "Сеанс завершён. Войди заново.",
+                401,
+            )
+
+        g.user = user
+        g.token = token
+
+        return fn(*args, **kwargs)
+
+    return wrapped
+
+
+def create_session(user_id):
+
+    token = secrets.token_urlsafe(32)
+
+    device = request.headers.get(
+        "User-Agent",
+        "",
+    )[:250]
+
+    db().execute(
+        """
+        INSERT INTO sessions(
+            token,
+            user_id,
+            last_active,
+            device_name
+        )
+
+        VALUES(?,?,?,?)
+        """,
+        (
+            token,
+            user_id,
+            utc_now(),
+            device,
+        ),
+    )
+
+    # Текущий вход + девять предыдущих.
+
+    db().execute(
+        """
+        DELETE FROM sessions
+
+        WHERE user_id=?
+        AND token<>?
+
+        AND token NOT IN(
+            SELECT token
+            FROM sessions
+
+            WHERE user_id=?
+            AND token<>?
+
+            ORDER BY created_at DESC, token DESC
+
+            LIMIT 9
+        )
+        """,
+        (
+            user_id,
+            token,
+            user_id,
+            token,
+        ),
+    )
+
+    return token
+
+
+# =============================================
+# Главная страница
+# =============================================
+
+@app.get("/")
+def home():
+
+    return (
+        render_template(
+            "index.html",
+            version=VERSION,
+            codename=CODENAME,
+        ),
+        200,
+        {
+            "Cache-Control": "no-cache",
+        },
+    )
+
+
+@app.get("/api/health")
+def health():
 
     try:
-        cursor = db().execute("""
-            INSERT INTO users (
-                username,
-                password,
-                display_name,
-                created_at,
-                last_seen
-            )
-            VALUES (?, ?, ?, ?, ?)
-        """, (
-            username,
-            generate_password_hash(password),
-            username,
-            now(),
-            now()
-        ))
+        db().execute(
+            "SELECT 1"
+        ).fetchone()
 
-        db().commit()
+        return jsonify(
+            status="ok",
+            database="ok",
+            version=VERSION,
+        )
 
-    except sqlite3.IntegrityError:
-        return error("Это имя уже занято", 409)
+    except Exception:
 
-    session.clear()
+        app.logger.exception(
+            "Database health check failed"
+        )
 
-    session["uid"] = cursor.lastrowid
-    session.permanent = True
+        return jsonify(
+            status="error",
+            database="error",
+        ), 503
 
-    return jsonify(ok=True)
+
+# =============================================
+# Вход и выход
+# =============================================
+
+@app.post("/api/register")
+def old_register():
+
+    return error(
+        "Подтверди электронную почту для регистрации"
+    )
 
 
 @app.post("/api/login")
 def login():
+
+    if not rate_ok(
+        f"login:{client_ip()}",
+        10,
+        60,
+    ):
+        return too_many()
+
     data = payload()
 
-    username = clean_text(
-        data.get("username"), 30
-    ).lower()
+    username = data.get("username")
+    password = data.get("password")
 
-    password = data.get("password", "")
+    if not isinstance(username, str):
+        return error("Введи имя пользователя")
 
-    if not isinstance(password, str) or len(password) > 128:
-        return error("Неверное имя или пароль", 401)
+    if not isinstance(password, str):
+        return error("Введи пароль")
 
-    user = db().execute("""
-        SELECT * FROM users
-        WHERE username=?
-    """, (username,)).fetchone()
+    username = username.strip()
+
+    if not username or len(username) > 254:
+        return error("Некорректное имя или почта")
+
+    if not password or len(password) > 200:
+        return error("Некорректный пароль")
+
+    if "@" in username:
+
+        user = one(
+            """
+            SELECT id,username,password_hash
+            FROM users
+            WHERE email=?
+            """,
+            (username.lower(),),
+        )
+
+    else:
+
+        where = (
+            "LOWER(username)=LOWER(?)"
+            if PG
+            else "username=?"
+        )
+
+        user = one(
+            f"""
+            SELECT id,username,password_hash
+            FROM users
+            WHERE {where}
+            """,
+            (username,),
+        )
 
     if not user or not check_password_hash(
-        user["password"],
-        password
+        user["password_hash"],
+        password,
     ):
-        return error("Неверное имя или пароль", 401)
+        return error(
+            "Неверное имя или пароль",
+            401,
+        )
 
-    session.clear()
-    session["uid"] = user["id"]
-    session.permanent = True
+    with transaction():
 
-    db().execute("""
-        UPDATE users SET last_seen=?
-        WHERE id=?
-    """, (now(), user["id"]))
+        token = create_session(user["id"])
 
-    db().commit()
+        db().execute(
+            """
+            UPDATE users
+            SET last_seen=?
+            WHERE id=?
+            """,
+            (
+                utc_now(),
+                user["id"],
+            ),
+        )
 
-    return jsonify(ok=True)
+    return jsonify(
+        token=token,
+        user={
+            "id": user["id"],
+            "username": user["username"],
+        },
+    )
 
 
 @app.post("/api/logout")
+@auth_required
 def logout():
-    uid = current_user()
 
-    if uid:
-        db().execute("""
-            UPDATE users SET last_seen=0
+    with transaction() as connection:
+
+        connection.execute(
+            """
+            DELETE FROM sessions
+            WHERE token=?
+            """,
+            (g.token,),
+        )
+
+    return jsonify(ok=True)
+
+
+@app.post("/api/logout/all")
+@auth_required
+def logout_all():
+
+    with transaction() as connection:
+
+        connection.execute(
+            """
+            DELETE FROM sessions
+            WHERE user_id=?
+            """,
+            (uid(),),
+        )
+
+        connection.execute(
+            """
+            UPDATE users
+            SET token=NULL
             WHERE id=?
-        """, (uid,))
-
-        db().commit()
-
-    session.clear()
+            """,
+            (uid(),),
+        )
 
     return jsonify(ok=True)
 
 
-# ============================================================
-# PROFILE
-# ============================================================
+@app.get("/api/session")
+@auth_required
+def current_session():
 
-@app.get("/api/me")
-@require_login
-def me():
-    user = db().execute("""
-        SELECT id, username, display_name,
-               bio, status, theme, created_at
-
-        FROM users WHERE id=?
-    """, (current_user(),)).fetchone()
-
-    if not user:
-        session.clear()
-        return error("Аккаунт не найден", 401)
-
-    return jsonify(user=dict(user))
+    return jsonify(
+        user={
+            "id": uid(),
+            "username": g.user["username"],
+            "display_name": g.user["display_name"],
+        },
+        version=VERSION,
+    )
 
 
-@app.put("/api/me")
-@require_login
-def update_profile():
-    data = payload()
+# =============================================
+# Статусы и присутствие
+# =============================================
 
-    name = clean_text(data.get("display_name"), 40)
-    bio = clean_text(data.get("bio"), 300)
-    status = clean_text(data.get("status"), 80)
+def presence_is_online(value):
 
-    theme = data.get("theme", "nebula")
+    if not value:
+        return False
 
-    if theme not in (
-        "nebula",
-        "ocean",
-        "sakura",
-        "emerald",
-        "blackout",
-        "sunset"
+    try:
+        raw = str(value).strip()
+
+        raw = raw.replace(
+            "Z",
+            "+00:00",
+        )
+
+        raw = re.sub(
+            r"([+-]\d{2})$",
+            r"\1:00",
+            raw,
+        )
+
+        stamp = datetime.fromisoformat(
+            raw.replace(" ", "T")
+        )
+
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(
+                tzinfo=timezone.utc
+            )
+
+        age = (
+            datetime.now(timezone.utc)
+            - stamp.astimezone(timezone.utc)
+        ).total_seconds()
+
+        return 0 <= age < 60
+
+    except (
+        ValueError,
+        TypeError,
+        OverflowError,
     ):
-        theme = "nebula"
+        return False
 
-    if not name:
-        return error("Введите отображаемое имя")
 
-    db().execute("""
-        UPDATE users
+def format_person(person):
 
-        SET display_name=?,
-            bio=?,
-            status=?,
-            theme=?
+    own = person["id"] == uid()
 
-        WHERE id=?
-    """, (
-        name,
-        bio,
-        status,
-        theme,
-        current_user()
-    ))
+    visible = bool(
+        person.pop("privacy_online", True)
+    )
 
-    db().commit()
+    if not visible and not own:
 
-    return jsonify(ok=True)
+        person["last_seen"] = None
+        person["is_online"] = False
+
+    else:
+
+        person["is_online"] = (
+            own
+            or presence_is_online(
+                person.get("last_seen")
+            )
+        )
+
+    if (
+        not own
+        and not g.user["show_custom_statuses"]
+    ):
+        person["online_text"] = ""
+        person["offline_text"] = ""
+
+    return person
 
 
 @app.post("/api/presence")
-@require_login
+@auth_required
 def presence():
-    db().execute("""
-        UPDATE users SET last_seen=?
-        WHERE id=?
-    """, (now(), current_user()))
 
-    db().commit()
+    now = utc_now()
 
-    return jsonify(ok=True)
+    with transaction() as connection:
+
+        connection.execute(
+            """
+            UPDATE users
+            SET last_seen=?
+            WHERE id=?
+            """,
+            (now, uid()),
+        )
+
+        connection.execute(
+            """
+            UPDATE sessions
+            SET last_active=?
+            WHERE token=?
+            """,
+            (now, g.token),
+        )
+
+    return jsonify(
+        last_seen=now,
+        is_online=True,
+    )
 
 
-# ============================================================
-# CONTACTS
-# ============================================================
+# =============================================
+# Список пользователей
+# =============================================
 
 @app.get("/api/users")
-@require_login
+@auth_required
 def users():
-    uid = current_user()
 
-    rows = db().execute("""
+    current = uid()
+
+    query = request.args.get(
+        "q",
+        "",
+    ).strip()[:100]
+
+    before = safe_int(
+        request.args.get("before"),
+        9223372036854775807,
+    )
+
+    before = min(
+        max(1, before),
+        9223372036854775807,
+    )
+
+    sql = """
         SELECT
             u.id,
             u.username,
             u.display_name,
-            u.bio,
             u.status,
+
+            u.online_text,
+            u.offline_text,
+
+            u.online_color,
+            u.offline_color,
+
             u.last_seen,
+            u.privacy_online,
 
-            (
-                SELECT COUNT(*)
-                FROM messages m
-                WHERE m.sender_id=u.id
-                AND m.receiver_id=?
-                AND m.is_read=0
-
-            ) AS unread,
-
-            (
-                SELECT m.created_at
-                FROM messages m
-
-                WHERE
-                    (m.sender_id=? AND m.receiver_id=u.id)
-                    OR
-                    (m.receiver_id=? AND m.sender_id=u.id)
-
-                ORDER BY m.id DESC
-                LIMIT 1
-
-            ) AS last_time,
-
-            (
-                SELECT CASE
-                    WHEN m.body!='' THEN m.body
-                    WHEN m.kind='image' THEN 'Фотография'
-                    WHEN m.kind='audio' THEN 'Голосовое сообщение'
-                    WHEN m.kind='circle' THEN 'Видеокружок'
-                    WHEN m.kind='video' THEN 'Видео'
-                    ELSE 'Файл'
-                END
-
-                FROM messages m
-
-                WHERE
-                    (m.sender_id=? AND m.receiver_id=u.id)
-                    OR
-                    (m.receiver_id=? AND m.sender_id=u.id)
-
-                ORDER BY m.id DESC
-                LIMIT 1
-
-            ) AS last_body,
-
-            EXISTS(
-                SELECT 1 FROM blocks
-                WHERE user_id=? AND target_id=u.id
-            ) AS blocked_by_me,
-
-            EXISTS(
-                SELECT 1 FROM blocks
-                WHERE target_id=? AND user_id=u.id
-            ) AS blocked_me
+            u.avatar_data
 
         FROM users u
 
-        WHERE u.id!=?
+        WHERE u.id<>?
+        AND u.id<?
 
-        ORDER BY last_time DESC, u.display_name
+        AND NOT EXISTS(
+            SELECT 1
+            FROM user_blocks b
 
-    """, (
-        uid, uid, uid,
-        uid, uid,
-        uid, uid, uid
-    )).fetchall()
+            WHERE (
+                b.blocker_id=?
+                AND b.blocked_id=u.id
+            )
+            OR (
+                b.blocked_id=?
+                AND b.blocker_id=u.id
+            )
+        )
+    """
 
-    result = []
+    params = [
+        current,
+        before,
+        current,
+        current,
+    ]
 
-    for row in rows:
-        user = dict(row)
+    if query:
 
-        user["online"] = (
-            not user["blocked_by_me"]
-            and not user["blocked_me"]
-            and now() - user["last_seen"] < 35
+        pattern = (
+            query.replace("!", "!!")
+            .replace("%", "!%")
+            .replace("_", "!_")
         )
 
-        if user["blocked_by_me"] or user["blocked_me"]:
-            user["last_seen"] = 0
+        sql += """
+            AND (
+                LOWER(u.username)
+                    LIKE LOWER(?) ESCAPE '!'
 
-        result.append(user)
+                OR
 
-    return jsonify(users=result)
+                LOWER(u.display_name)
+                    LIKE LOWER(?) ESCAPE '!'
+            )
+        """
 
+        params.extend([
+            f"%{pattern}%",
+            f"%{pattern}%",
+        ])
 
-@app.post("/api/block/<int:target>")
-@require_login
-def toggle_block(target):
-    uid = current_user()
+    sql += """
+        ORDER BY u.id DESC
+        LIMIT 201
+    """
 
-    if uid == target or not user_exists(target):
-        return error("Неверный пользователь")
+    rows = many(sql, params)
 
-    old = db().execute("""
-        SELECT 1 FROM blocks
-        WHERE user_id=? AND target_id=?
-    """, (uid, target)).fetchone()
-
-    if old:
-        db().execute("""
-            DELETE FROM blocks
-            WHERE user_id=? AND target_id=?
-        """, (uid, target))
-
-    else:
-        db().execute("""
-            INSERT INTO blocks
-            VALUES (?, ?)
-        """, (uid, target))
-
-    db().commit()
-
-    return jsonify(blocked=not bool(old))
+    return jsonify(
+        users=[
+            format_person(row)
+            for row in rows[:200]
+        ],
+        has_more=len(rows) > 200,
+    )
 
 
-# ============================================================
-# MESSAGES
-# ============================================================
+# =============================================
+# Список диалогов
+# =============================================
 
-@app.get("/api/messages/<int:peer>")
-@require_login
-def get_messages(peer):
-    uid = current_user()
+@app.get("/api/chats")
+@auth_required
+def chats():
 
-    if not user_exists(peer):
-        return error("Пользователь не найден", 404)
+    current = uid()
 
-    before = integer(request.args.get("before"))
+    rows = many(
+        """
+        WITH visible AS (
 
-    if not before:
-        before = 2**63 - 1
+            SELECT
 
-    rows = db().execute("""
+                m.id,
+                m.sender_id,
+                m.receiver_id,
+                m.body,
+                m.created_at,
+                m.read_at,
+
+                CASE
+                    WHEN m.sender_id=?
+                    THEN m.receiver_id
+                    ELSE m.sender_id
+                END AS peer_id
+
+            FROM messages m
+
+            WHERE (
+                m.sender_id=?
+                OR m.receiver_id=?
+            )
+
+            AND m.sender_id<>m.receiver_id
+
+            AND NOT EXISTS(
+                SELECT 1
+
+                FROM hidden_messages h
+
+                WHERE h.user_id=?
+                AND h.message_id=m.id
+            )
+        ),
+
+        grouped AS (
+
+            SELECT
+                peer_id,
+                MAX(id) AS last_id,
+
+                SUM(
+                    CASE
+                        WHEN receiver_id=?
+                        AND read_at IS NULL
+                        THEN 1
+                        ELSE 0
+                    END
+                ) AS unread_count
+
+            FROM visible
+
+            GROUP BY peer_id
+        )
+
+        SELECT
+            u.id,
+            u.username,
+            u.display_name,
+            u.status,
+
+            u.online_text,
+            u.offline_text,
+
+            u.online_color,
+            u.offline_color,
+
+            u.last_seen,
+            u.privacy_online,
+            u.avatar_data,
+
+            m.id AS last_id,
+
+            m.body AS last_body,
+
+            m.sender_id AS last_sender,
+
+            m.created_at AS last_at,
+
+            m.edited_at AS last_edited,
+
+            g.unread_count,
+
+            a.kind AS last_kind,
+
+            a.filename AS last_filename,
+
+            COALESCE(s.pinned,0) AS pinned,
+
+            COALESCE(s.pinned_at,0) AS pinned_at,
+
+            COALESCE(s.archived,0) AS archived,
+
+            COALESCE(s.muted,0) AS muted,
+
+            COALESCE(s.alias,'') AS alias,
+
+            COALESCE(d.body,'') AS draft,
+
+            COALESCE(d.revision,0) AS draft_revision
+
+        FROM grouped g
+
+        JOIN users u
+            ON u.id=g.peer_id
+
+        JOIN messages m
+            ON m.id=g.last_id
+
+        LEFT JOIN attachments a
+            ON a.message_id=m.id
+
+        LEFT JOIN chat_settings s
+            ON s.user_id=?
+            AND s.peer_id=u.id
+
+        LEFT JOIN chat_drafts d
+            ON d.user_id=?
+            AND d.peer_id=u.id
+
+        WHERE NOT EXISTS(
+
+            SELECT 1
+
+            FROM user_blocks b
+
+            WHERE (
+                b.blocker_id=?
+                AND b.blocked_id=u.id
+            )
+
+            OR (
+                b.blocked_id=?
+                AND b.blocker_id=u.id
+            )
+        )
+
+        ORDER BY
+
+            COALESCE(s.pinned,0) DESC,
+
+            COALESCE(s.pinned_at,0) DESC,
+
+            m.id DESC
+
+        LIMIT 500
+        """,
+        (
+            current,
+            current,
+            current,
+            current,
+            current,
+            current,
+            current,
+            current,
+            current,
+        ),
+    )
+
+    for person in rows:
+
+        format_person(person)
+
+        if not person["last_body"]:
+
+            labels = {
+                "image": "📷 Фотография",
+                "audio": "🎙 Голосовое сообщение",
+                "video": "🎬 Видео",
+                "file": "📎 Файл",
+            }
+
+            person["last_body"] = labels.get(
+                person["last_kind"],
+                "",
+            )
+
+            filename = person.get(
+                "last_filename"
+            ) or ""
+
+            if filename.startswith("circle-"):
+                person["last_body"] = (
+                    "⭕ Видеосообщение"
+                )
+
+    saved = one(
+        """
         SELECT
             m.id,
-            m.sender_id,
-            m.receiver_id,
             m.body,
-            m.reply_id,
-            m.filename,
-            m.kind,
             m.created_at,
-            m.is_read,
-            m.edited,
-            m.client_id,
-
-            r.body AS reply_body,
-            r.kind AS reply_kind,
-
-            EXISTS(
-                SELECT 1 FROM marks
-                WHERE user_id=?
-                AND message_id=m.id
-                AND kind='favorite'
-            ) AS favorite,
-
-            EXISTS(
-                SELECT 1 FROM marks
-                WHERE user_id=?
-                AND message_id=m.id
-                AND kind='pin'
-            ) AS pinned
+            a.kind
 
         FROM messages m
 
-        LEFT JOIN messages r
-            ON m.reply_id=r.id
+        LEFT JOIN attachments a
+            ON a.message_id=m.id
 
-        WHERE (
-            (m.sender_id=? AND m.receiver_id=?)
-            OR
-            (m.sender_id=? AND m.receiver_id=?)
+        WHERE m.sender_id=?
+        AND m.receiver_id=?
+
+        AND NOT EXISTS(
+            SELECT 1
+            FROM hidden_messages h
+
+            WHERE h.user_id=?
+            AND h.message_id=m.id
         )
-
-        AND m.id < ?
 
         ORDER BY m.id DESC
 
-        LIMIT 100
-
-    """, (
-        uid, uid,
-        uid, peer, peer, uid,
-        before
-    )).fetchall()
-
-    messages = [dict(row) for row in reversed(rows)]
-
-    if messages:
-        ids = [m["id"] for m in messages]
-
-        placeholders = ",".join("?" for _ in ids)
-
-        reactions = db().execute(
-            f"""
-            SELECT message_id, emoji, COUNT(*) AS amount
-
-            FROM reactions
-
-            WHERE message_id IN ({placeholders})
-
-            GROUP BY message_id, emoji
-            """,
-            ids
-        ).fetchall()
-
-        grouped = {}
-
-        for reaction in reactions:
-            grouped.setdefault(
-                reaction["message_id"], []
-            ).append({
-                "emoji": reaction["emoji"],
-                "count": reaction["amount"]
-            })
-
-        for message in messages:
-            message["reactions"] = grouped.get(
-                message["id"], []
-            )
-
-    typing = False
-
-    if not blocked(uid, peer):
-        typing = db().execute("""
-            SELECT 1 FROM typing
-
-            WHERE user_id=?
-            AND target_id=?
-            AND updated>?
-
-        """, (
-            peer,
-            uid,
-            now() - 4
-        )).fetchone() is not None
+        LIMIT 1
+        """,
+        (
+            current,
+            current,
+            current,
+        ),
+    )
 
     return jsonify(
-        messages=messages,
-        typing=typing
+        chats=rows,
+        saved=saved,
     )
 
 
-@app.post("/api/read/<int:peer>")
-@require_login
-def read_messages(peer):
-    data = payload()
-
-    last_id = integer(data.get("last_id"))
-
-    if not last_id:
-        return error("Некорректное сообщение")
-
-    db().execute("""
-        UPDATE messages
-        SET is_read=1
-
-        WHERE sender_id=?
-        AND receiver_id=?
-        AND id<=?
-        AND is_read=0
-
-    """, (
-        peer,
-        current_user(),
-        last_id
-    ))
-
-    db().commit()
-
-    return jsonify(ok=True)
-
-
-@app.post("/api/messages")
-@require_login
-def send_message():
-    data = payload()
-
-    uid = current_user()
-
-    peer = integer(data.get("receiver_id"))
-    body = clean_text(data.get("body"), 5000)
-
-    reply_id = integer(data.get("reply_id"))
-
-    client_id = clean_text(
-        data.get("client_id"), 80
-    ) or uuid.uuid4().hex
-
-    if not peer or not user_exists(peer):
-        return error("Пользователь не найден", 404)
-
-    if not body:
-        return error("Пустое сообщение")
-
-    if blocked(uid, peer):
-        return error("Переписка заблокирована", 403)
-
-    if not valid_reply(reply_id, uid, peer):
-        return error("Неверное сообщение для ответа")
-
-    db().execute("""
-        INSERT INTO messages (
-            sender_id,
-            receiver_id,
-            body,
-            reply_id,
-            created_at,
-            client_id
-        )
-
-        VALUES (?, ?, ?, ?, ?, ?)
-
-        ON CONFLICT(sender_id, client_id)
-        DO NOTHING
-
-    """, (
-        uid,
-        peer,
-        body,
-        reply_id,
-        now(),
-        client_id
-    ))
-
-    db().execute("""
-        DELETE FROM typing
-        WHERE user_id=? AND target_id=?
-    """, (uid, peer))
-
-    db().commit()
-
-    return jsonify(ok=True)
-
-
-@app.put("/api/messages/<int:mid>")
-@require_login
-def edit_message(mid):
-    message = accessible_message(mid)
-
-    if not message or message["sender_id"] != current_user():
-        return error("Нет доступа", 403)
-
-    if blocked(
-        message["sender_id"],
-        message["receiver_id"]
-    ):
-        return error("Переписка заблокирована", 403)
-
-    text = clean_text(payload().get("body"), 5000)
-
-    if not text:
-        return error("Введите текст сообщения")
-
-    db().execute("""
-        UPDATE messages
-
-        SET body=?, edited=1
-
-        WHERE id=? AND sender_id=?
-
-    """, (text, mid, current_user()))
-
-    db().commit()
-
-    return jsonify(ok=True)
-
-
-@app.delete("/api/messages/<int:mid>")
-@require_login
-def delete_message(mid):
-    message = accessible_message(mid)
-
-    if not message or message["sender_id"] != current_user():
-        return error("Нет доступа", 403)
-
-    db().execute("""
-        DELETE FROM messages
-        WHERE id=? AND sender_id=?
-    """, (mid, current_user()))
-
-    db().commit()
-
-    if message["attachment"]:
-        path = UPLOADS / message["attachment"]
-
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            app.logger.warning("Не удалось удалить вложение")
-
-    return jsonify(ok=True)
-
-
-# ============================================================
-# REACTIONS / FAVORITES / PINS
-# ============================================================
-
-@app.post("/api/reaction/<int:mid>")
-@require_login
-def reaction(mid):
-    uid = current_user()
-    message = accessible_message(mid)
-
-    if not message:
-        return error("Сообщение не найдено", 404)
-
-    if blocked(
-        message["sender_id"],
-        message["receiver_id"]
-    ):
-        return error("Переписка заблокирована", 403)
-
-    emoji = payload().get("emoji")
-
-    allowed = (
-        "❤️", "🔥", "😂", "👍",
-        "😢", "😮", "💯", "👎"
-    )
-
-    if emoji not in allowed:
-        return error("Недоступная реакция")
-
-    old = db().execute("""
-        SELECT emoji FROM reactions
-
-        WHERE message_id=? AND user_id=?
-
-    """, (mid, uid)).fetchone()
-
-    if old and old["emoji"] == emoji:
-        db().execute("""
-            DELETE FROM reactions
-            WHERE message_id=? AND user_id=?
-        """, (mid, uid))
-
-    else:
-        db().execute("""
-            INSERT INTO reactions
-            VALUES (?, ?, ?)
-
-            ON CONFLICT(message_id, user_id)
-            DO UPDATE SET emoji=excluded.emoji
-
-        """, (mid, uid, emoji))
-
-    db().commit()
-
-    return jsonify(ok=True)
-
-
-@app.post("/api/mark/<int:mid>")
-@require_login
-def mark_message(mid):
-    uid = current_user()
-    kind = payload().get("kind")
-
-    if kind not in ("pin", "favorite"):
-        return error("Неверный тип отметки")
-
-    if not accessible_message(mid):
-        return error("Нет доступа", 403)
-
-    old = db().execute("""
-        SELECT 1 FROM marks
-        WHERE user_id=? AND message_id=? AND kind=?
-    """, (uid, mid, kind)).fetchone()
-
-    if old:
-        db().execute("""
-            DELETE FROM marks
-            WHERE user_id=? AND message_id=? AND kind=?
-        """, (uid, mid, kind))
-
-    else:
-        db().execute("""
-            INSERT INTO marks VALUES (?, ?, ?)
-        """, (uid, mid, kind))
-
-    db().commit()
-
-    return jsonify(active=not bool(old))
-
-
-@app.post("/api/typing/<int:peer>")
-@require_login
-def typing(peer):
-    uid = current_user()
-
-    if not user_exists(peer):
-        return error("Пользователь не найден", 404)
-
-    if blocked(uid, peer):
-        return error("Переписка заблокирована", 403)
-
-    db().execute("""
-        INSERT INTO typing
-        VALUES (?, ?, ?)
-
-        ON CONFLICT(user_id, target_id)
-
-        DO UPDATE SET updated=excluded.updated
-
-    """, (uid, peer, now()))
-
-    db().commit()
-
-    return jsonify(ok=True)
-
-
-# ============================================================
-# FILES
-# ============================================================
-
-MEDIA_TYPES = {
-    ".jpg": ("image", "image/jpeg"),
-    ".jpeg": ("image", "image/jpeg"),
-    ".png": ("image", "image/png"),
-    ".webp": ("image", "image/webp"),
-    ".gif": ("image", "image/gif"),
-
-    ".mp4": ("video", "video/mp4"),
-    ".webm": ("video", "video/webm"),
-
-    ".mp3": ("audio", "audio/mpeg"),
-    ".wav": ("audio", "audio/wav"),
-    ".ogg": ("audio", "audio/ogg"),
-    ".m4a": ("audio", "audio/mp4"),
-    ".weba": ("audio", "audio/webm")
-}
-
-
-@app.post("/api/upload")
-@require_login
-def upload():
-    uid = current_user()
-
-    peer = integer(request.form.get("receiver_id"))
-
-    if not peer or not user_exists(peer):
-        return error("Пользователь не найден", 404)
-
-    if blocked(uid, peer):
-        return error("Переписка заблокирована", 403)
-
-    file = request.files.get("file")
-
-    if not file or not file.filename:
-        return error("Выберите файл")
-
-    original = (
-        file.filename.replace("\\", "/")
-        .split("/")[-1][:180]
-    )
-
-    extension = Path(original).suffix.lower()
-
-    kind = MEDIA_TYPES.get(
-        extension, ("file", "")
-    )[0]
-
-    if request.form.get("circle") == "1" and kind == "video":
-        kind = "circle"
-
-    storage_name = uuid.uuid4().hex
-
-    path = UPLOADS / storage_name
-
-    try:
-        file.save(path)
-
-        size = path.stat().st_size
-
-        if not size or size > 30 * 1024 * 1024:
-            path.unlink(missing_ok=True)
-            return error("Размер файла должен быть до 30 МБ")
-
-        db().execute("""
-            INSERT INTO messages (
-                sender_id,
-                receiver_id,
-                body,
-                attachment,
-                filename,
-                kind,
-                created_at,
-                client_id
-            )
-
-            VALUES (?, ?, '', ?, ?, ?, ?, ?)
-
-        """, (
-            uid,
-            peer,
-            storage_name,
-            original,
-            kind,
-            now(),
-            uuid.uuid4().hex
-        ))
-
-        db().commit()
-
-    except Exception:
-        db().rollback()
-
-        path.unlink(missing_ok=True)
-
-        raise
-
-    return jsonify(ok=True)
-
-
-@app.get("/api/media/<int:mid>")
-@require_login
-def media(mid):
-    message = accessible_message(mid)
-
-    if not message or not message["attachment"]:
-        return error("Файл недоступен", 404)
-
-    path = UPLOADS / message["attachment"]
-
-    if not path.is_file():
-        return error("Файл не найден", 404)
-
-    original = message["filename"] or "file"
-
-    extension = Path(original).suffix.lower()
-
-    kind, mime = MEDIA_TYPES.get(
-        extension,
-        ("file", "application/octet-stream")
-    )
-
-    download = (
-        kind == "file"
-        or request.args.get("download") == "1"
-    )
-
-    response = send_file(
-        path,
-        mimetype=mime,
-        as_attachment=download,
-        download_name=secure_filename(original) or "zero-file",
-        conditional=True
-    )
-
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; sandbox"
-    )
-
-    return response
-
-
-# ============================================================
-# USER INTERFACE
-# ============================================================
-
-PAGE = r"""
-<!DOCTYPE html>
-
-<html lang="ru">
-
-<head>
-
-<meta charset="UTF-8">
-
-<meta name="viewport"
-      content="width=device-width, initial-scale=1,
-               viewport-fit=cover">
-
-<meta name="theme-color" content="#100e18">
-
-<title>ZERO — Reborn</title>
-
-<style>
-
-:root{
-    --bg:#0c0b12;
-    --surface:#14121d;
-    --panel:#1d1929;
-    --input:#100e18;
-    --line:#302a40;
-
-    --text:#f3efff;
-    --muted:#a69dbb;
-
-    --a:#9667ee;
-    --b:#6744ba;
-
-    --other:#252033;
-
-    --green:#58ddb0;
-    --red:#ff718f;
-
-    --radius:21px;
-}
-
-body[data-theme="ocean"]{
-    --bg:#07121e;
-    --surface:#0c1d2d;
-    --panel:#122a3e;
-    --input:#091929;
-    --line:#203f59;
-    --a:#188fce;
-    --b:#2754ae;
-    --other:#17354d;
-    --muted:#9db9cb;
-}
-
-body[data-theme="sakura"]{
-    --bg:#1b101a;
-    --surface:#241521;
-    --panel:#321d2e;
-    --input:#170f17;
-    --line:#4c2b43;
-    --a:#c54c8d;
-    --b:#88479b;
-    --other:#41263a;
-    --muted:#d3a4c1;
-}
-
-body[data-theme="emerald"]{
-    --bg:#071711;
-    --surface:#0e211a;
-    --panel:#163128;
-    --input:#081a13;
-    --line:#265042;
-    --a:#13876c;
-    --b:#10604d;
-    --other:#1c392f;
-    --muted:#9fc8b7;
-}
-
-body[data-theme="blackout"]{
-    --bg:#000;
-    --surface:#070707;
-    --panel:#121212;
-    --input:#050505;
-    --line:#252525;
-    --a:#585862;
-    --b:#303038;
-    --other:#1e1e20;
-    --muted:#a1a1aa;
-}
-
-body[data-theme="sunset"]{
-    --bg:#180f12;
-    --surface:#22151b;
-    --panel:#342026;
-    --input:#190f13;
-    --line:#513039;
-    --a:#d65b50;
-    --b:#a13b69;
-    --other:#40242d;
-    --muted:#d2a4ac;
-}
-
-*{
-    box-sizing:border-box;
-    -webkit-tap-highlight-color:transparent;
-}
-
-html,body{
-    margin:0;
-    width:100%;
-    height:100%;
-    overflow:hidden;
-}
-
-body{
-    background:var(--bg);
-    color:var(--text);
-
-    font-family:
-        Inter,
-        -apple-system,
-        BlinkMacSystemFont,
-        "Segoe UI",
-        sans-serif;
-}
-
-button,input,textarea,select{
-    font:inherit;
-}
-
-button{
-    border:0;
-    color:inherit;
-    background:none;
-    cursor:pointer;
-
-    transition:
-        transform .18s,
-        background .2s,
-        opacity .2s;
-}
-
-button:active{
-    transform:scale(.95);
-}
-
-button:disabled{
-    opacity:.45;
-    cursor:default;
-}
-
-input,textarea,select{
-    color:var(--text);
-    background:var(--input);
-
-    border:1px solid var(--line);
-    outline:none;
-
-    padding:14px;
-
-    border-radius:16px;
-
-    width:100%;
-    min-width:0;
-}
-
-input:focus,textarea:focus,select:focus{
-    border-color:var(--a);
-}
-
-textarea{
-    resize:none;
-}
-
-::placeholder{
-    color:var(--muted);
-}
-
-::-webkit-scrollbar{
-    width:5px;
-}
-
-::-webkit-scrollbar-thumb{
-    background:var(--line);
-    border-radius:8px;
-}
-
-.hidden{
-    display:none!important;
-}
-
-.muted{
-    color:var(--muted);
-    font-size:13px;
-}
-
-.primary{
-    background:linear-gradient(135deg,var(--a),var(--b));
-    padding:14px 20px;
-    border-radius:16px;
-    color:white;
-    font-weight:650;
-}
-
-.primary:hover{
-    filter:brightness(1.12);
-}
-
-.danger{
-    color:var(--red)!important;
-}
-
-.icon{
-    min-width:39px;
-    height:39px;
-    display:grid;
-    place-items:center;
-    border-radius:14px;
-    font-size:20px;
-    color:var(--muted);
-}
-
-.icon:hover{
-    background:var(--panel);
-    color:var(--text);
-}
-
-.logo{
-    font-weight:900;
-    font-size:27px;
-    letter-spacing:4px;
-    background:linear-gradient(120deg,var(--a),#e3ceff);
-
-    background-clip:text;
-    -webkit-background-clip:text;
-    color:transparent;
-}
-
-.avatar{
-    width:48px;
-    height:48px;
-    border-radius:18px;
-
-    flex-shrink:0;
-
-    display:grid;
-    place-items:center;
-
-    background:linear-gradient(135deg,var(--a),var(--b));
-
-    position:relative;
-
-    color:white;
-    font-weight:750;
-    font-size:19px;
-}
-
-.avatar.online:after{
-    content:"";
-    width:11px;
-    height:11px;
-    position:absolute;
-
-    right:-2px;
-    bottom:-2px;
-
-    border:3px solid var(--surface);
-    background:var(--green);
-    border-radius:50%;
-}
-
-.avatar.big{
-    width:88px;
-    height:88px;
-    font-size:33px;
-    border-radius:30px;
-    margin:0 auto;
-}
-
-/* AUTH */
-
-#auth{
-    height:100dvh;
-    display:grid;
-    place-items:center;
-
-    padding:18px;
-
-    background:
-        radial-gradient(
-            ellipse at 15% 15%,
-            #7e42dc25,
-            transparent 65%
-        ),
-        radial-gradient(
-            ellipse at 85% 85%,
-            #4e35b629,
-            transparent 65%
-        ),
-        var(--bg);
-}
-
-.auth-card{
-    width:min(400px,100%);
-    padding:34px;
-
-    border:1px solid var(--line);
-    border-radius:32px;
-
-    background:color-mix(
-        in srgb,
-        var(--surface) 90%,
-        transparent
-    );
-
-    backdrop-filter:blur(24px);
-
-    box-shadow:0 30px 120px #0005;
-
-    animation:appear .5s ease;
-}
-
-.auth-card h1{
-    font-size:27px;
-    margin:28px 0 8px;
-    letter-spacing:-1px;
-}
-
-.auth-card form{
-    display:grid;
-    gap:13px;
-    margin-top:22px;
-}
-
-.auth-card .logo{
-    font-size:38px;
-}
-
-.switch{
-    color:var(--a);
-    width:100%;
-    margin-top:20px;
-}
-
-#error{
-    color:var(--red);
-    font-size:13px;
-    margin-top:12px;
-}
-
-/* SHELL */
-
-#shell{
-    display:grid;
-    grid-template-columns:325px minmax(0,1fr);
-    height:100dvh;
-
-    animation:appear .35s ease;
-}
-
-.sidebar{
-    display:flex;
-    flex-direction:column;
-
-    background:var(--surface);
-    border-right:1px solid var(--line);
-
-    min-height:0;
-    min-width:0;
-}
-
-.top{
-    display:flex;
-    align-items:center;
-    justify-content:space-between;
-
-    padding:20px;
-}
-
-.side-search{
-    padding:0 15px 14px;
-}
-
-.side-tabs{
-    display:flex;
-    padding:0 15px 13px;
-    gap:6px;
-}
-
-.side-tabs button{
-    flex:1;
-    padding:10px;
-    border-radius:13px;
-    font-size:13px;
-    color:var(--muted);
-}
-
-.side-tabs button.active{
-    background:var(--panel);
-    color:var(--text);
-}
-
-#people{
-    flex:1;
-    overflow-y:auto;
-    padding:0 10px;
-}
-
-.person{
-    display:flex;
-    align-items:center;
-
-    width:100%;
-    gap:12px;
-
-    padding:12px;
-    margin-bottom:4px;
-
-    text-align:left;
-
-    border-radius:19px;
-}
-
-.person:hover{
-    background:var(--panel);
-}
-
-.person.active{
-    background:color-mix(
-        in srgb,
-        var(--a) 20%,
-        var(--surface)
-    );
-}
-
-.person-info{
-    min-width:0;
-    flex:1;
-}
-
-.person-info b,
-.person-info span{
-    display:block;
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-
-.person-info b{
-    margin-bottom:5px;
-    font-size:15px;
-}
-
-.person-info span{
-    font-size:13px;
-    color:var(--muted);
-}
-
-.person-info span.draft{
-    color:var(--a);
-}
-
-.badge{
-    min-width:22px;
-    height:22px;
-
-    display:grid;
-    place-items:center;
-
-    border-radius:12px;
-    padding:0 6px;
-
-    background:var(--a);
-    color:white;
-
-    font-size:11px;
-    font-weight:700;
-}
-
-.me{
-    display:flex;
-    align-items:center;
-    gap:11px;
-
-    padding:14px;
-    border-top:1px solid var(--line);
-    text-align:left;
-}
-
-/* CHAT */
-
-.main{
-    display:flex;
-    min-height:0;
-    min-width:0;
-    position:relative;
-
-    background:
-        radial-gradient(
-            ellipse at top right,
-            color-mix(
-                in srgb,
-                var(--a) 9%,
-                transparent
-            ),
-            transparent 70%
-        ),
-        var(--bg);
-}
-
-#empty{
-    margin:auto;
-    text-align:center;
-    padding:28px;
-}
-
-#empty .logo{
-    font-size:54px;
-}
-
-#empty h2{
-    letter-spacing:-.7px;
-}
-
-#chat{
-    display:flex;
-    flex-direction:column;
-
-    width:100%;
-
-    min-height:0;
-    min-width:0;
-}
-
-.chat-head{
-    display:flex;
-    align-items:center;
-
-    padding:13px 18px;
-    gap:10px;
-
-    background:var(--surface);
-    border-bottom:1px solid var(--line);
-}
-
-#peer{
-    display:flex;
-    align-items:center;
-    gap:12px;
-
-    min-width:0;
-    flex:1;
-
-    text-align:left;
-}
-
-#peer .avatar{
-    width:43px;
-    height:43px;
-    border-radius:16px;
-}
-
-#back{
-    display:none;
-}
-
-#messages{
-    display:flex;
-    flex-direction:column;
-
-    flex:1;
-    overflow-y:auto;
-
-    padding:20px clamp(14px,5vw,75px);
-
-    gap:7px;
-
-    overscroll-behavior:contain;
-}
-
-.day{
-    margin:15px auto;
-
-    font-size:12px;
-    color:var(--muted);
-
-    background:var(--surface);
-
-    padding:7px 15px;
-    border-radius:15px;
-}
-
-.msg{
-    align-self:flex-start;
-
-    max-width:min(80%,640px);
-
-    border-radius:
-        var(--radius)
-        var(--radius)
-        var(--radius)
-        6px;
-
-    background:var(--other);
-
-    padding:11px 15px 8px;
-
-    position:relative;
-
-    overflow-wrap:anywhere;
-
-    line-height:1.42;
-    font-size:15px;
-
-    animation:messageIn .22s ease;
-}
-
-.msg.mine{
-    align-self:flex-end;
-
-    border-radius:
-        var(--radius)
-        var(--radius)
-        6px
-        var(--radius);
-
-    background:linear-gradient(
-        135deg,
-        var(--a),
-        var(--b)
-    );
-
-    color:white;
-}
-
-.msg:hover .msg-menu{
-    opacity:1;
-}
-
-.msg-menu{
-    display:inline-flex;
-
-    color:inherit;
-
-    opacity:.65;
-
-    padding:0 3px;
-}
-
-.body-text{
-    white-space:pre-wrap;
-    word-break:break-word;
-    user-select:text;
-}
-
-.meta{
-    display:flex;
-    align-items:center;
-    justify-content:flex-end;
-
-    gap:6px;
-
-    margin-top:5px;
-
-    font-size:11px;
-    opacity:.8;
-}
-
-.receipt{
-    font-weight:750;
-}
-
-.receipt.read{
-    color:#b1f4ff;
-}
-
-.quote{
-    display:block;
-
-    text-align:left;
-    width:100%;
-
-    margin-bottom:7px;
-
-    background:#ffffff10;
-    border-left:3px solid #d9b7ff;
-
-    padding:8px 10px;
-    border-radius:8px;
-
-    font-size:13px;
-
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
-}
-
-.reactions{
-    display:flex;
-    gap:5px;
-
-    margin-top:7px;
-
-    flex-wrap:wrap;
-}
-
-.reaction{
-    background:#0002;
-    border:1px solid #ffffff20;
-
-    padding:4px 8px;
-
-    font-size:13px;
-    border-radius:14px;
-}
-
-.msg img{
-    max-width:100%;
-    max-height:380px;
-
-    border-radius:15px;
-    display:block;
-
-    cursor:zoom-in;
-}
-
-.msg video{
-    max-width:100%;
-    max-height:400px;
-
-    border-radius:15px;
-
-    display:block;
-}
-
-.msg audio{
-    width:260px;
-    max-width:100%;
-    height:42px;
-}
-
-.msg video.circle{
-    width:220px;
-    height:220px;
-
-    object-fit:cover;
-    border-radius:50%;
-}
-
-.file{
-    display:block;
-    color:inherit;
-    padding:10px;
-    text-decoration:none;
-}
-
-#reply{
-    margin:0 16px 8px;
-
-    padding:12px 15px;
-
-    background:var(--panel);
-    border-radius:15px;
-
-    border-left:3px solid var(--a);
-
-    display:flex;
-    align-items:center;
-    justify-content:space-between;
-
-    gap:12px;
-}
-
-#replyText{
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis;
-
-    flex:1;
-    font-size:13px;
-}
-
-.composer{
-    display:flex;
-    align-items:flex-end;
-
-    gap:5px;
-
-    padding:12px 16px;
-    padding-bottom:max(12px,env(safe-area-inset-bottom));
-
-    background:var(--surface);
-
-    border-top:1px solid var(--line);
-}
-
-#message{
-    min-height:46px;
-    max-height:145px;
-
-    border-radius:20px;
-
-    line-height:20px;
-
-    padding:12px 15px;
-}
-
-#send{
-    min-width:46px;
-    height:46px;
-    padding:0;
-
-    border-radius:17px;
-    font-size:21px;
-}
-
-#down{
-    position:absolute;
-
-    right:22px;
-    bottom:90px;
-
-    width:44px;
-    height:44px;
-
-    background:var(--panel);
-    border:1px solid var(--line);
-
-    border-radius:50%;
-
-    box-shadow:0 8px 30px #0004;
-
-    font-size:22px;
-}
-
-#recording{
-    background:var(--panel);
-
-    margin:8px 16px;
-    padding:13px;
-    border-radius:17px;
-
-    display:flex;
-    align-items:center;
-
-    gap:12px;
-}
-
-#recordTime{
-    flex:1;
-}
-
-.record-dot{
-    width:10px;
-    height:10px;
-
-    border-radius:50%;
-    background:var(--red);
-
-    animation:pulse 1s infinite;
-}
-
-#camera{
-    width:220px;
-    height:220px;
-
-    object-fit:cover;
-    border-radius:50%;
-
-    margin:12px auto;
-}
-
-/* MODALS */
-
-#overlay{
-    position:fixed;
-    inset:0;
-
-    display:flex;
-    align-items:center;
-    justify-content:center;
-
-    padding:16px;
-
-    background:#06050bc2;
-    backdrop-filter:blur(13px);
-
-    z-index:100;
-}
-
-#panel{
-    background:var(--surface);
-
-    border:1px solid var(--line);
-
-    width:min(460px,100%);
-
-    max-height:85dvh;
-    overflow-y:auto;
-
-    padding:22px;
-
-    border-radius:28px;
-
-    box-shadow:0 30px 100px #0007;
-
-    animation:appear .25s ease;
-}
-
-.panel-head{
-    display:flex;
-    align-items:center;
-    justify-content:space-between;
-
-    margin-bottom:18px;
-}
-
-.panel-head h2{
-    margin:0;
-    font-size:20px;
-}
-
-.stack{
-    display:grid;
-    gap:12px;
-}
-
-.action{
-    display:block;
-    width:100%;
-
-    padding:14px 15px;
-
-    border-radius:14px;
-
-    text-align:left;
-    color:var(--text);
-}
-
-.action:hover{
-    background:var(--panel);
-}
-
-.emoji-row{
-    display:flex;
-    justify-content:space-between;
-    flex-wrap:wrap;
-    gap:4px;
-
-    background:var(--panel);
-
-    padding:8px;
-    border-radius:18px;
-
-    margin-bottom:8px;
-}
-
-.emoji-row button{
-    padding:7px;
-    font-size:22px;
-}
-
-.emoji-row button:hover{
-    transform:scale(1.25);
-}
-
-.theme-grid{
-    display:grid;
-    grid-template-columns:repeat(2,1fr);
-    gap:10px;
-}
-
-.theme-option{
-    height:74px;
-
-    border-radius:17px;
-    color:white;
-
-    font-weight:650;
-}
-
-.search-item{
-    width:100%;
-    padding:15px;
-
-    background:var(--panel);
-    border-radius:16px;
-
-    text-align:left;
-
-    overflow-wrap:anywhere;
-
-    display:grid;
-    gap:6px;
-}
-
-#toast{
-    position:fixed;
-
-    bottom:30px;
-    left:50%;
-
-    transform:translate(-50%,20px);
-    opacity:0;
-
-    pointer-events:none;
-
-    padding:13px 20px;
-
-    width:max-content;
-    max-width:90%;
-
-    border-radius:18px;
-
-    background:var(--panel);
-
-    border:1px solid var(--line);
-
-    box-shadow:0 10px 45px #0005;
-
-    z-index:200;
-
-    transition:.25s ease;
-
-    font-size:14px;
-}
-
-#toast.show{
-    opacity:1;
-    transform:translate(-50%,0);
-}
-
-.highlight{
-    animation:highlight 1.7s ease!important;
-}
-
-.privacy #messages,
-.privacy .person-info span{
-    filter:blur(7px);
-    transition:filter .2s;
-}
-
-.privacy #messages:hover,
-.privacy .person-info span:hover{
-    filter:none;
-}
-
-@keyframes appear{
-    from{
-        opacity:0;
-        transform:translateY(18px) scale(.98);
-    }
-    to{
-        opacity:1;
-        transform:none;
-    }
-}
-
-@keyframes messageIn{
-    from{
-        opacity:0;
-        transform:translateY(7px) scale(.98);
-    }
-    to{
-        opacity:1;
-        transform:none;
-    }
-}
-
-@keyframes pulse{
-    50%{
-        opacity:.3;
-        transform:scale(.75);
-    }
-}
-
-@keyframes highlight{
-    0%,40%{
-        box-shadow:0 0 0 3px #c7a4ff,
-                   0 0 35px #9b64ff60;
-    }
-    100%{
-        box-shadow:none;
-    }
-}
-
-@media(max-width:760px){
-
-    #shell{
-        display:block;
-    }
-
-    .sidebar,.main{
-        height:100dvh;
-    }
-
-    .main{
-        display:none;
-    }
-
-    #shell.open .sidebar{
-        display:none;
-    }
-
-    #shell.open .main{
-        display:flex;
-    }
-
-    #back{
-        display:grid;
-    }
-
-    .chat-head{
-        padding:10px 8px;
-        gap:4px;
-    }
-
-    .composer{
-        padding-left:7px;
-        padding-right:7px;
-        gap:2px;
-    }
-
-    .composer .icon{
-        min-width:33px;
-        height:43px;
-        font-size:18px;
-    }
-
-    #messages{
-        padding:15px 10px;
-    }
-
-    .msg{
-        max-width:88%;
-    }
-
-    #overlay{
-        align-items:flex-end;
-        padding:0;
-    }
-
-    #panel{
-        width:100%;
-        border-radius:28px 28px 0 0;
-
-        padding-bottom:max(
-            22px,
-            env(safe-area-inset-bottom)
-        );
-    }
-}
-
-@media(prefers-reduced-motion:reduce){
-    *,*::before,*::after{
-        animation:none!important;
-        transition:none!important;
-        scroll-behavior:auto!important;
-    }
-}
-
-</style>
-
-</head>
-
-<body>
-
-<!-- AUTH -->
-
-<section id="auth">
-
-    <div class="auth-card">
-
-        <div class="logo">ZERO</div>
-
-        <h1 id="authTitle">С возвращением</h1>
-
-        <div class="muted" id="authSub">
-            Войди, чтобы продолжить общение
-        </div>
-
-        <form id="authForm">
-
-            <input id="username"
-                   placeholder="Имя пользователя"
-                   autocomplete="username"
-                   maxlength="24"
-                   required>
-
-            <input id="password"
-                   type="password"
-                   placeholder="Пароль"
-                   autocomplete="current-password"
-                   maxlength="128"
-                   required>
-
-            <button class="primary" id="authButton">
-                Войти
-            </button>
-
-        </form>
-
-        <div id="error"></div>
-
-        <button class="switch" id="authSwitch">
-            Создать аккаунт
-        </button>
-
-    </div>
-
-</section>
-
-<!-- APPLICATION -->
-
-<div id="shell" class="hidden">
-
-    <aside class="sidebar">
-
-        <div class="top">
-
-            <div class="logo">ZERO</div>
-
-            <div>
-
-                <button class="icon"
-                        id="settings"
-                        title="Настройки">
-                    ⚙
-                </button>
-
-            </div>
-
-        </div>
-
-        <div class="side-search">
-
-            <input id="q"
-                   placeholder="Поиск пользователей…">
-
-        </div>
-
-        <div class="side-tabs">
-
-            <button id="tabChats" class="active">
-                Чаты
-            </button>
-
-            <button id="tabPeople">
-                Люди
-            </button>
-
-        </div>
-
-        <div id="people"></div>
-
-        <button class="me" id="meButton"></button>
-
-    </aside>
-
-    <main class="main">
-
-        <div id="empty">
-
-            <div class="logo">ZERO</div>
-
-            <h2>Общение без лишнего</h2>
-
-            <p class="muted">
-                Выбери переписку или найди собеседника
-            </p>
-
-        </div>
-
-        <section id="chat" class="hidden">
-
-            <header class="chat-head">
-
-                <button class="icon" id="back">
-                    ‹
-                </button>
-
-                <button id="peer"></button>
-
-                <button class="icon"
-                        id="searchChat"
-                        title="Поиск">
-                    ⌕
-                </button>
-
-                <button class="icon"
-                        id="chatMenu"
-                        title="Меню">
-                    ⋯
-                </button>
-
-            </header>
-
-            <div id="messages"></div>
-
-            <button id="down" class="hidden">
-                ↓
-            </button>
-
-            <div id="reply" class="hidden">
-
-                <div id="replyText"></div>
-
-                <button class="icon" id="cancelReply">
-                    ×
-                </button>
-
-            </div>
-
-            <video id="camera"
-                   class="hidden"
-                   autoplay
-                   muted
-                   playsinline>
-            </video>
-
-            <div id="recording" class="hidden">
-
-                <div class="record-dot"></div>
-
-                <span id="recordTime">00:00</span>
-
-                <button id="cancelRecord" class="danger">
-                    Отмена
-                </button>
-
-                <button id="stopRecord" class="primary">
-                    Готово
-                </button>
-
-            </div>
-
-            <form class="composer" id="sendForm">
-
-                <button type="button"
-                        class="icon"
-                        id="attach"
-                        title="Вложение">
-                    ＋
-                </button>
-
-                <button type="button"
-                        class="icon"
-                        id="emoji"
-                        title="Эмодзи">
-                    ☺
-                </button>
-
-                <textarea id="message"
-                          rows="1"
-                          maxlength="5000"
-                          placeholder="Сообщение…"></textarea>
-
-                <button type="button"
-                        class="icon"
-                        id="voice"
-                        title="Голосовое сообщение">
-                    🎙
-                </button>
-
-                <button type="button"
-                        class="icon"
-                        id="circle"
-                        title="Видеокружок">
-                    ◉
-                </button>
-
-                <button class="primary"
-                        id="send"
-                        title="Отправить">
-                    ➤
-                </button>
-
-            </form>
-
-            <input id="file"
-                   type="file"
-                   class="hidden">
-
-        </section>
-
-    </main>
-
-</div>
-
-<div id="overlay" class="hidden">
-
-    <section id="panel"
-             role="dialog"
-             aria-modal="true">
-    </section>
-
-</div>
-
-<div id="toast" role="status"></div>
-
-
-<script>
-
-'use strict';
-
-const $ = id => document.getElementById(id);
-
-let me = null;
-
-let users = [];
-
-let selected = null;
-
-let messages = [];
-
-let replying = null;
-
-let register = false;
-
-let tab = 'chats';
-
-let timer = null;
-
-let toastTimer = null;
-
-let loadSequence = 0;
-
-let accountSequence = 0;
-
-let typingAt = 0;
-
-let lastSignature = '';
-
-let sending = false;
-
-let recorder = null;
-
-let recordingTimer = null;
-
-let recordingSequence = 0;
-
-let mediaStream = null;
-
-let mediaPreviewURL = null;
-
-let recordingType = '';
-
-let userLoading = false;
-
-let loadingMessages = false;
-
-let pendingRefresh = false;
-
-let peerTyping = false;
-
-
-function h(tag, cls='', text=''){
-    const element = document.createElement(tag);
-
-    if(cls) element.className = cls;
-
-    if(text !== null && text !== undefined){
-        element.textContent = text;
-    }
-
-    return element;
-}
-
-
-function button(text, fn, cls='action'){
-    const element = h('button', cls, text);
-
-    element.type = 'button';
-
-    element.onclick = async event => {
-        try{
-            await fn(event);
-        }catch(e){
-            toast(e.message);
-        }
-    };
-
-    return element;
-}
-
-
-function toast(text){
-    const element = $('toast');
-
-    element.textContent = String(text);
-
-    element.classList.add('show');
-
-    clearTimeout(toastTimer);
-
-    toastTimer = setTimeout(()=>{
-        element.classList.remove('show');
-    },2800);
-}
-
-
-async function api(url, method='GET', data=null){
-
-    const options = {
-        method,
-
-        headers:{
-            'X-Zero-Request':'1'
-        },
-
-        credentials:'same-origin'
-    };
-
-    if(data instanceof FormData){
-        options.body = data;
-
-    }else if(data !== null){
-
-        options.headers['Content-Type'] =
-            'application/json';
-
-        options.body = JSON.stringify(data);
-    }
-
-    let response;
-
-    try{
-        response = await fetch(url,options);
-    }catch{
-        throw Error('Нет соединения с сервером');
-    }
-
-    const result = await response.json().catch(()=>({
-        error:'Ошибка сервера'
-    }));
-
-    if(!response.ok){
-
-        if(response.status===401 && me){
-            leave();
-        }
-
-        throw Error(
-            result.error || 'Ошибка запроса'
-        );
-    }
-
-    return result;
-}
-
-
-function avatar(user){
-    const name =
-        user.display_name ||
-        user.username ||
-        '?';
-
-    const element = h(
-        'div',
-        'avatar'+(user.online?' online':''),
-        [...name][0].toUpperCase()
-    );
-
-    return element;
-}
-
-
-function formatTime(timestamp){
-    return new Date(timestamp*1000)
-        .toLocaleTimeString('ru-RU',{
-            hour:'2-digit',
-            minute:'2-digit'
-        });
-}
-
-
-function dateLabel(timestamp){
-
-    const date = new Date(timestamp*1000);
-
-    const today = new Date();
-
-    const yesterday = new Date();
-
-    yesterday.setDate(today.getDate()-1);
-
-    if(date.toDateString()===today.toDateString()){
-        return 'Сегодня';
-    }
-
-    if(date.toDateString()===yesterday.toDateString()){
-        return 'Вчера';
-    }
-
-    return date.toLocaleDateString('ru-RU',{
-        day:'numeric',
-        month:'long',
-        year:'numeric'
-    });
-}
-
-
-function scrollBottom(){
-
-    const box = $('messages');
-
-    box.scrollTop = box.scrollHeight;
-}
-
-
-function messageLabel(m){
-
-    return m.body || ({
-        image:'Фотография',
-        audio:'Голосовое сообщение',
-        video:'Видео',
-        circle:'Видеокружок',
-        file:'Файл'
-    })[m.kind] || 'Сообщение';
-}
-
-
-// ==========================================================
-// AUTH
-// ==========================================================
-
-$('authSwitch').onclick = ()=>{
-
-    register = !register;
-
-    $('authTitle').textContent = register
-        ? 'Создай аккаунт'
-        : 'С возвращением';
-
-    $('authSub').textContent = register
-        ? 'Начни общение в ZERO'
-        : 'Войди, чтобы продолжить общение';
-
-    $('authButton').textContent = register
-        ? 'Зарегистрироваться'
-        : 'Войти';
-
-    $('authSwitch').textContent = register
-        ? 'Уже есть аккаунт'
-        : 'Создать аккаунт';
-
-    $('password').autocomplete = register
-        ? 'new-password'
-        : 'current-password';
-
-    $('error').textContent = '';
-};
-
-
-$('authForm').onsubmit = async event=>{
-
-    event.preventDefault();
-
-    $('authButton').disabled = true;
-
-    $('error').textContent = '';
-
-    try{
-
-        await api(
-            register ? '/api/register' : '/api/login',
-            'POST',
-            {
-                username:$('username').value,
-                password:$('password').value
-            }
-        );
-
-        $('password').value = '';
-
-        await enter();
-
-    }catch(e){
-
-        $('error').textContent = e.message;
-
-    }finally{
-
-        $('authButton').disabled = false;
-    }
-};
-
-
-async function enter(){
-
-    const sequence = ++accountSequence;
-
-    const data = await api('/api/me');
-
-    if(sequence!==accountSequence) return;
-
-    me = data.user;
-
-    document.body.dataset.theme = me.theme;
-
-    $('auth').classList.add('hidden');
-
-    $('shell').classList.remove('hidden');
-
-    paintMe();
-
-    await loadUsers();
-
-    if(sequence!==accountSequence) return;
-
-    if(!users.some(u=>u.last_time)){
-        setTab('people');
-    }
-
-    clearInterval(timer);
-
-    let tick = 0;
-
-    timer = setInterval(()=>{
-
-        if(document.hidden || !me) return;
-
-        tick++;
-
-        if(selected){
-            loadMessages().catch(()=>{});
-        }
-
-        if(tick%3===0){
-            loadUsers().catch(()=>{});
-        }
-
-        if(tick%5===0){
-            api('/api/presence','POST').catch(()=>{});
-        }
-
-    },2000);
-
-    api('/api/presence','POST').catch(()=>{});
-}
-
-
-function leave(){
-
-    accountSequence++;
-
-    clearInterval(timer);
-
-    closeChat();
-
-    closeModal();
-
-    me = null;
-
-    users = [];
-
-    $('people').replaceChildren();
-
-    $('meButton').replaceChildren();
-
-    $('shell').classList.add('hidden');
-
-    $('auth').classList.remove('hidden');
-
-    document.body.dataset.theme = 'nebula';
-
-    document.body.classList.remove('privacy');
-}
-
-
-function paintMe(){
-
-    if(!me) return;
-
-    const info = h('div','person-info');
-
-    info.append(
-        h('b','',me.display_name),
-        h('span','','@'+me.username)
-    );
-
-    $('meButton').replaceChildren(
-        avatar(me),
-        info,
-        h('span','','⚙')
-    );
-}
-
-
-// ==========================================================
-// USERS
-// ==========================================================
-
-async function loadUsers(){
-
-    if(userLoading || !me) return;
-
-    userLoading = true;
-
-    const sequence = accountSequence;
-
-    try{
-
-        const data = await api('/api/users');
-
-        if(sequence!==accountSequence || !me) return;
-
-        users = data.users;
-
-        if(selected){
-
-            const updated = users.find(
-                u=>u.id===selected.id
-            );
-
-            if(updated){
-                selected = updated;
-                paintHeader();
-            }
-        }
-
-        renderUsers();
-
-    }finally{
-        userLoading = false;
-    }
-}
-
-
-function draftKey(user){
-
-    return 'zero_draft_'+me.id+'_'+user.id;
-}
-
-
-function readDraft(user){
-
-    if(!me || !user) return '';
-
-    try{
-        return localStorage.getItem(
-            draftKey(user)
-        ) || '';
-
-    }catch{
-        return '';
-    }
-}
-
-
-function saveDraft(){
-
-    if(!me || !selected) return;
-
-    try{
-
-        const text = $('message').value;
-
-        if(text.trim()){
-            localStorage.setItem(
-                draftKey(selected),
-                text
-            );
-        }else{
-            localStorage.removeItem(
-                draftKey(selected)
-            );
-        }
-
-    }catch{}
-}
-
-
-function setTab(value){
-
-    tab = value;
-
-    $('tabChats').classList.toggle(
-        'active',
-        value==='chats'
-    );
-
-    $('tabPeople').classList.toggle(
-        'active',
-        value==='people'
-    );
-
-    renderUsers();
-}
-
-
-$('tabChats').onclick = ()=>setTab('chats');
-
-$('tabPeople').onclick = ()=>setTab('people');
-
-$('q').oninput = renderUsers;
-
-
-function renderUsers(){
-
-    if(!me) return;
-
-    const query = $('q').value.trim().toLowerCase();
-
-    const box = $('people');
-
-    const fragment = document.createDocumentFragment();
-
-    let list = users.filter(user=>{
-
-        const name = (
-            user.display_name+' '+user.username
-        ).toLowerCase();
-
-        return name.includes(query) && (
-            tab==='people' ||
-            user.last_time ||
-            readDraft(user)
-        );
-    });
-
-    if(tab==='chats' && !query){
-
-        list = [{
-            ...me,
-            display_name:'Избранное',
-            username:'saved',
-            saved:true,
-            online:false
-        }, ...list];
-    }
-
-    if(!list.length){
-
-        const empty = h(
-            'div',
-            'muted',
-            'Здесь пока пусто'
-        );
-
-        empty.style.padding = '25px';
-
-        fragment.append(empty);
-    }
-
-    list.forEach(user=>{
-
-        const element = button(
-            '',
-            ()=>openChat(user),
-            'person'+(
-                selected?.id===user.id
-                    ? ' active'
-                    : ''
-            )
-        );
-
-        const info = h('div','person-info');
-
-        const draft = readDraft(user);
-
-        let subtitle = user.saved
-            ? 'Личные заметки и файлы'
-            : tab==='chats'
-                ? user.last_body || ''
-                : user.online
-                    ? 'В сети'
-                    : '@'+user.username;
-
-        if(draft && selected?.id!==user.id){
-            subtitle='Черновик: '+draft;
-        }
-
-        const sub = h('span','',subtitle);
-
-        if(draft && selected?.id!==user.id){
-            sub.classList.add('draft');
-        }
-
-        info.append(
-            h('b','',user.display_name),
-            sub
-        );
-
-        const av = avatar(user);
-
-        if(user.saved){
-            av.textContent = '★';
-        }
-
-        element.append(av,info);
-
-        if(user.unread){
-
-            element.append(
-                h(
-                    'span',
-                    'badge',
-                    user.unread>99?'99+':user.unread
-                )
-            );
-        }
-
-        fragment.append(element);
-    });
-
-    box.replaceChildren(fragment);
-}
-
-
-// ==========================================================
-// CHAT
-// ==========================================================
-
-function paintHeader(){
-
-    if(!selected) return;
-
-    const info = h('div','person-info');
-
-    let status = selected.online
-        ? 'В сети'
-        : 'Не в сети';
-
-    if(selected.saved){
-        status='Только вы';
-
-    }else if(
-        selected.blocked_by_me ||
-        selected.blocked_me
-    ){
-        status='Переписка заблокирована';
-
-    }else if(peerTyping){
-        status='печатает…';
-    }
-
-    const sub = h('span','',status);
-
-    if(selected.online || peerTyping){
-        sub.style.color='var(--green)';
-    }
-
-    info.append(
-        h('b','',selected.display_name),
-        sub
-    );
-
-    const av = avatar(selected);
-
-    if(selected.saved) av.textContent='★';
-
-    $('peer').replaceChildren(av,info);
-
-    const disabled = Boolean(
-        selected.blocked_by_me ||
-        selected.blocked_me
-    );
-
-    for(const id of [
-        'message','send','attach','voice','circle'
-    ]){
-        $(id).disabled = disabled;
-    }
-}
-
-
-function clearReply(){
-
-    replying=null;
-
-    $('reply').classList.add('hidden');
-
-    $('replyText').textContent='';
-}
-
-
-function openChat(user){
-
-    saveDraft();
-
-    cancelRecording();
-
-    closeModal();
-
-    clearReply();
-
-    loadSequence++;
-
-    selected=user;
-
-    messages=[];
-
-    peerTyping=false;
-
-    lastSignature='';
-
-    $('messages').replaceChildren();
-
-    $('empty').classList.add('hidden');
-
-    $('chat').classList.remove('hidden');
-
-    $('shell').classList.add('open');
-
-    $('message').value=readDraft(user);
-
-    resizeInput();
-
-    paintHeader();
-
-    renderUsers();
-
-    loadMessages(true).catch(e=>toast(e.message));
-
-    if(matchMedia('(hover:hover)').matches){
-        $('message').focus();
-    }
-}
-
-
-function closeChat(){
-
-    saveDraft();
-
-    cancelRecording();
-
-    clearReply();
-
-    loadSequence++;
-
-    selected=null;
-
-    messages=[];
-
-    lastSignature='';
-
-    $('message').value='';
-
-    $('messages').replaceChildren();
-
-    $('chat').classList.add('hidden');
-
-    $('empty').classList.remove('hidden');
-
-    $('shell').classList.remove('open');
-
-    renderUsers();
-}
-
-
-$('back').onclick=closeChat;
-
-$('cancelReply').onclick=clearReply;
-
-
-// ==========================================================
-// MESSAGE RENDERING
-// ==========================================================
-
-function renderMedia(m,element){
-
-    if(!m.kind) return;
-
-    const url='/api/media/'+m.id;
-
-    if(m.kind==='image'){
-
-        const image=h('img');
-
-        image.src=url;
-
-        image.loading='lazy';
-
-        image.alt=m.filename||'Фотография';
-
-        image.onclick=()=>{
-
-            const content=modal('Фотография');
-
-            const big=h('img');
-
-            big.src=url;
-
-            big.style.width='100%';
-
-            big.style.borderRadius='18px';
-
-            const download=h(
-                'a','file','↓ Скачать фотографию'
-            );
-
-            download.href=url+'?download=1';
-
-            content.append(big,download);
-        };
-
-        element.append(image);
-
-    }else if(
-        m.kind==='video' ||
-        m.kind==='circle'
-    ){
-
-        const video=h(
-            'video',
-            m.kind==='circle'?'circle':''
-        );
-
-        video.src=url;
-
-        video.controls=true;
-
-        video.playsInline=true;
-
-        video.preload='metadata';
-
-        element.append(video);
-
-    }else if(m.kind==='audio'){
-
-        const audio=h('audio');
-
-        audio.src=url;
-
-        audio.controls=true;
-
-        audio.preload='metadata';
-
-        const speed=button('1×',()=>{
-
-            const next=audio.playbackRate===1
-                ? 1.5
-                : audio.playbackRate===1.5
-                    ? 2
-                    : 1;
-
-            audio.playbackRate=next;
-
-            speed.textContent=next+'×';
-
-        },'reaction');
-
-        element.append(audio,speed);
-
-    }else{
-
-        const link=h(
-            'a','file',
-            '📄 '+(m.filename||'Файл')
-        );
-
-        link.href=url+'?download=1';
-
-        element.append(link);
-    }
-}
-
-
-$('messages').addEventListener('play',event=>{
-
-    $('messages').querySelectorAll(
-        'audio,video'
-    ).forEach(media=>{
-
-        if(media!==event.target){
-            media.pause();
-        }
-    });
-
-},true);
-
-
-function renderMessage(m){
-
-    const own=m.sender_id===me.id;
-
-    const element=h(
-        'div',
-        'msg'+(own?' mine':'')
-    );
-
-    element.dataset.id=m.id;
-
-    if(m.reply_id){
-
-        const quote=button(
-            '↪ '+(
-                m.reply_body ||
-                'Вложение'
-            ),
-            ()=>jumpTo(m.reply_id),
-            'quote'
-        );
-
-        element.append(quote);
-    }
-
-    if(m.body){
-
-        element.append(
-            h('div','body-text',m.body)
-        );
-    }
-
-    renderMedia(m,element);
-
-    const meta=h('div','meta');
-
-    if(m.pinned) meta.append('📌');
-
-    if(m.favorite) meta.append('★');
-
-    if(m.edited) meta.append('изм.');
-
-    meta.append(
-        h('span','',formatTime(m.created_at))
-    );
-
-    if(own && !selected.saved){
-
-        meta.append(
-            h(
-                'span',
-                'receipt'+(m.is_read?' read':''),
-                m.is_read?'✓✓':'✓'
-            )
-        );
-    }
-
-    meta.append(
-        button(
-            '•••',
-            ()=>messageMenu(m),
-            'msg-menu'
-        )
-    );
-
-    element.append(meta);
-
-    if(m.reactions?.length){
-
-        const reactions=h('div','reactions');
-
-        for(const reaction of m.reactions){
-
-            reactions.append(
-                button(
-                    reaction.emoji+' '+reaction.count,
-                    ()=>react(m.id,reaction.emoji),
-                    'reaction'
-                )
-            );
-        }
-
-        element.append(reactions);
-    }
-
-    element.oncontextmenu=event=>{
-
-        if(event.target.closest('video,audio,a')){
-            return;
-        }
-
-        event.preventDefault();
-
-        messageMenu(m);
-    };
-
-    element.ondblclick=event=>{
-
-        if(event.target.closest(
-            'button,video,audio,img,a'
-        )) return;
-
-        react(m.id,'❤️').catch(e=>toast(e.message));
-    };
-
-    let hold=null;
-
-    let startX=0;
-
-    let startY=0;
-
-    element.addEventListener('touchstart',event=>{
-
-        if(event.target.closest(
-            'button,video,audio,img,a'
-        )) return;
-
-        const point=event.touches[0];
-
-        startX=point.clientX;
-
-        startY=point.clientY;
-
-        hold=setTimeout(()=>{
-            messageMenu(m);
-        },550);
-
-    },{passive:true});
-
-    element.addEventListener('touchmove',event=>{
-
-        const point=event.touches[0];
-
-        if(
-            Math.abs(point.clientX-startX)>10 ||
-            Math.abs(point.clientY-startY)>10
-        ){
-            clearTimeout(hold);
-        }
-
-    },{passive:true});
-
-    for(const event of ['touchend','touchcancel']){
-
-        element.addEventListener(event,()=>{
-            clearTimeout(hold);
-        },{passive:true});
-    }
-
-    return element;
-}
-
-
-function renderMessages(forceBottom=false){
-
-    const box=$('messages');
-
-    const bottom=(
-        box.scrollHeight-
-        box.scrollTop-
-        box.clientHeight
-    )<130;
-
-    const oldTop=box.scrollTop;
-
-    const oldElements=new Map(
-        [...box.querySelectorAll('.msg')].map(
-            el=>[Number(el.dataset.id),el]
-        )
-    );
-
-    const wanted=new Set(messages.map(m=>m.id));
-
-    for(const [id,element] of oldElements){
-
-        if(!wanted.has(id)) element.remove();
-    }
-
-    box.querySelectorAll(
-        '.day,.empty-note'
-    ).forEach(el=>el.remove());
-
-    let previous='';
-
-    let cursor=box.firstElementChild;
-
-    for(const m of messages){
-
-        const signature=JSON.stringify(m);
-
-        let element=oldElements.get(m.id);
-
-        if(!element || element._signature!==signature){
-
-            const updated=renderMessage(m);
-
-            updated._signature=signature;
-
-            if(element){
-
-                const media=element.querySelector(
-                    'audio,video'
-                );
-
-                const replacement=updated.querySelector(
-                    'audio,video'
-                );
-
-                if(media && replacement && !media.paused){
-
-                    const speed=media.playbackRate;
-
-                    const position=media.currentTime;
-
-                    replacement.playbackRate=speed;
-
-                    replacement.currentTime=position;
-
-                    replacement.play().catch(()=>{});
-                }
-
-                if(cursor===element) cursor=updated;
-
-                element.replaceWith(updated);
-            }
-
-            element=updated;
-        }
-
-        if(element!==cursor){
-            box.insertBefore(element,cursor);
-        }
-
-        const day=dateLabel(m.created_at);
-
-        if(day!==previous){
-
-            element.before(h('div','day',day));
-
-            previous=day;
-        }
-
-        cursor=element.nextElementSibling;
-    }
-
-    if(!messages.length){
-
-        const empty=h(
-            'div',
-            'muted empty-note',
-            'Здесь пока тихо. Напиши первое сообщение.'
-        );
-
-        empty.style.margin='auto';
-
-        box.append(empty);
-    }
-
-    if(forceBottom || bottom){
-        scrollBottom();
-    }else{
-        box.scrollTop=oldTop;
-    }
-}
-
-
-async function loadMessages(force=false){
-
-    if(!selected || !me) return;
-
-    if(loadingMessages){
-
-        pendingRefresh=true;
-
-        return;
-    }
-
-    loadingMessages=true;
-
-    const peer=selected.id;
-
-    const sequence=loadSequence;
-
-    try{
-
-        const result=await api(
-            '/api/messages/'+peer
-        );
-
-        if(
-            sequence!==loadSequence ||
-            selected?.id!==peer ||
-            !me
-        ) return;
-
-        peerTyping=result.typing;
-
-        paintHeader();
-
-        const signature=JSON.stringify(
-            result.messages
-        );
-
-        if(signature!==lastSignature || force){
-
-            messages=result.messages;
-
-            lastSignature=signature;
-
-            renderMessages(force);
-        }
-
-        const unread=messages.filter(
-            m=>m.sender_id!==me.id && !m.is_read
-        );
-
-        if(unread.length && !document.hidden){
-
-            await api(
-                '/api/read/'+peer,
-                'POST',
-                {
-                    last_id:unread[unread.length-1].id
-                }
-            );
-
-            loadUsers().catch(()=>{});
-        }
-
-    }finally{
-
-        loadingMessages=false;
-
-        if(pendingRefresh){
-
-            pendingRefresh=false;
-
-            if(selected){
-
-                loadMessages().catch(()=>{});
-            }
-        }
-    }
-}
-
-
-function jumpTo(id){
-
-    const element=$('messages').querySelector(
-        '.msg[data-id="'+Number(id)+'"]'
-    );
-
-    if(!element){
-
-        toast('Сообщение вне загруженной истории');
-
-        return;
-    }
-
-    element.scrollIntoView({
-        behavior:'smooth',
-        block:'center'
-    });
-
-    element.classList.remove('highlight');
-
-    void element.offsetWidth;
-
-    element.classList.add('highlight');
-}
-
-
-$('messages').onscroll=()=>{
-
-    const box=$('messages');
-
-    $('down').classList.toggle(
-        'hidden',
-        box.scrollHeight-
-        box.scrollTop-
-        box.clientHeight<300
-    );
-};
-
-
-$('down').onclick=()=>{
-
-    $('messages').scrollTo({
-        top:$('messages').scrollHeight,
-        behavior:'smooth'
-    });
-};
-
-
-// ==========================================================
-// COMPOSER
-// ==========================================================
-
-function resizeInput(){
-
-    const input=$('message');
-
-    input.style.height='auto';
-
-    input.style.height=Math.min(
-        145,
-        input.scrollHeight
-    )+'px';
-}
-
-
-$('message').oninput=()=>{
-
-    resizeInput();
-
-    saveDraft();
-
-    if(
-        selected &&
-        !selected.saved &&
-        $('message').value.trim() &&
-        Date.now()-typingAt>1600
-    ){
-
-        typingAt=Date.now();
-
-        api(
-            '/api/typing/'+selected.id,
-            'POST'
-        ).catch(()=>{});
-    }
-};
-
-
-$('message').onkeydown=event=>{
-
-    if(
-        event.key==='Enter' &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        matchMedia('(hover:hover)').matches
-    ){
-
-        event.preventDefault();
-
-        $('sendForm').requestSubmit();
-    }
-};
-
-
-$('sendForm').onsubmit=async event=>{
-
-    event.preventDefault();
-
-    if(sending || !selected) return;
-
-    const input=$('message');
-
-    const original=input.value;
-
-    const text=original.trim();
-
-    if(!text) return;
-
-    const peer=selected.id;
-
-    const sequence=loadSequence;
-
-    const replyId=replying?.id||null;
-
-    sending=true;
-
-    const clientId=crypto.randomUUID?.() ||
-        Date.now()+'-'+Math.random();
-
-    try{
-
-        await api('/api/messages','POST',{
-
-            receiver_id:peer,
-
-            body:text,
-
-            reply_id:replyId,
-
-            client_id:clientId
-        });
-
-        if(
-            selected?.id===peer &&
-            loadSequence===sequence
-        ){
-
-            if(input.value===original){
-
-                input.value='';
-
-                resizeInput();
-
-                saveDraft();
-            }
-
-            if(replying?.id===replyId || !replyId){
-                clearReply();
-            }
-
-            loadMessages(true).catch(()=>{});
-
-            input.focus();
-        }
-
-        loadUsers().catch(()=>{});
-
-    }catch(e){
-
-        toast(e.message);
-
-    }finally{
-
-        sending=false;
-    }
-};
-
-
-$('emoji').onclick=()=>{
-
-    const input=$('message');
-
-    const start=input.selectionStart;
-
-    const end=input.selectionEnd;
-
-    const content=modal('Эмодзи');
-
-    const grid=h('div','emoji-row');
-
-    const emojis=(
-        '😀 😃 😁 😂 🤣 😊 😍 🥰 😎 🤔 '+
-        '😭 😡 🥺 😴 🫡 🤩 🙃 😏 😇 🤯 '+
-        '❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 💕 '+
-        '🔥 ✨ ⭐ 🎉 🚀 👍 👎 👏 🤝 🫶 💯'
-    ).split(' ');
-
-    emojis.forEach(emoji=>{
-
-        grid.append(button(emoji,()=>{
-
-            if(input.value.length-end+start+
-               emoji.length>5000) return;
-
-            input.setRangeText(
-                emoji,
-                start,
-                end,
-                'end'
-            );
-
-            closeModal();
-
-            input.focus();
-
-            input.dispatchEvent(new Event('input'));
-
-        },''));
-    });
-
-    content.append(grid);
-};
-
-
-// ==========================================================
-// MODALS
-// ==========================================================
-
-function modal(title){
-
-    closeModal();
-
-    $('overlay').classList.remove('hidden');
-
-    const panel=$('panel');
-
-    const header=h('div','panel-head');
-
-    header.append(
-        h('h2','',title),
-        button('×',closeModal,'icon')
-    );
-
-    const content=h('div','stack');
-
-    panel.replaceChildren(header,content);
-
-    return content;
-}
-
-
-function closeModal(){
-
-    $('overlay').classList.add('hidden');
-
-    $('panel').replaceChildren();
-
-    if(mediaPreviewURL){
-
-        URL.revokeObjectURL(mediaPreviewURL);
-
-        mediaPreviewURL=null;
-    }
-}
-
-
-$('overlay').onclick=event=>{
-
-    if(event.target===$('overlay')){
-        closeModal();
-    }
-};
-
-
-document.addEventListener('keydown',event=>{
-
-    if(event.key==='Escape'){
-
-        if(!$('overlay').classList.contains('hidden')){
-            closeModal();
-
-        }else if(replying){
-            clearReply();
-        }
-    }
-
-    if(
-        (event.ctrlKey || event.metaKey) &&
-        event.code==='KeyF' &&
-        selected
-    ){
-
-        event.preventDefault();
-
-        openSearch();
-    }
-});
-
-
-// ==========================================================
-// MESSAGE ACTIONS
-// ==========================================================
-
-async function react(id,emoji){
-
-    await api(
-        '/api/reaction/'+id,
-        'POST',
-        {emoji}
-    );
-
-    await loadMessages();
-}
-
-
-async function markMessage(id,kind){
-
-    const result=await api(
-        '/api/mark/'+id,
-        'POST',
-        {kind}
-    );
-
-    toast(
-        result.active
-            ? kind==='pin'
-                ? 'Сообщение закреплено'
-                : 'Добавлено в избранное'
-            : 'Отметка удалена'
-    );
-
-    await loadMessages();
-}
-
-
-function messageMenu(m){
-
-    const content=modal('Действия');
-
-    const row=h('div','emoji-row');
-
-    for(const emoji of [
-        '❤️','🔥','😂','👍',
-        '😢','😮','💯','👎'
-    ]){
-
-        row.append(
-            button(emoji,async()=>{
-
-                closeModal();
-
-                await react(m.id,emoji);
-
-            },'')
-        );
-    }
-
-    content.append(row);
-
-    content.append(button('↩ Ответить',()=>{
-
-        replying=m;
-
-        $('replyText').textContent=
-            'Ответ: '+messageLabel(m);
-
-        $('reply').classList.remove('hidden');
-
-        closeModal();
-
-        $('message').focus();
-    }));
-
-    if(m.body){
-
-        content.append(button('⧉ Копировать',async()=>{
-
-            if(!navigator.clipboard){
-                throw Error('Буфер обмена недоступен');
-            }
-
-            await navigator.clipboard.writeText(m.body);
-
-            closeModal();
-
-            toast('Скопировано');
-        }));
-
-        content.append(button('➤ Переслать',()=>{
-
-            const targets=modal('Переслать сообщение');
-
-            for(const user of users){
-
-                if(user.blocked_me || user.blocked_by_me){
-                    continue;
-                }
-
-                targets.append(button(
-                    user.display_name,
-                    async()=>{
-
-                        await api('/api/messages','POST',{
-                            receiver_id:user.id,
-                            body:m.body
-                        });
-
-                        closeModal();
-
-                        toast('Сообщение переслано');
-
-                        loadUsers().catch(()=>{});
-                    }
-                ));
-            }
-        }));
-    }
-
-    content.append(button(
-
-        m.pinned
-            ? '📌 Открепить'
-            : '📌 Закрепить',
-
-        async()=>{
-
-            closeModal();
-
-            await markMessage(m.id,'pin');
-        }
-    ));
-
-    content.append(button(
-
-        m.favorite
-            ? '★ Убрать из избранного'
-            : '☆ Добавить в избранное',
-
-        async()=>{
-
-            closeModal();
-
-            await markMessage(m.id,'favorite');
-        }
-    ));
-
-    if(m.kind){
-
-        const download=h(
-            'a',
-            'file',
-            '↓ Скачать вложение'
-        );
-
-        download.href=
-            '/api/media/'+m.id+'?download=1';
-
-        content.append(download);
-    }
-
-    if(m.sender_id===me.id){
-
-        if(m.body){
-
-            content.append(button(
-                '✎ Редактировать',
-                ()=>{
-
-                    const editor=modal(
-                        'Изменить сообщение'
-                    );
-
-                    const field=h('textarea');
-
-                    field.rows=5;
-
-                    field.maxLength=5000;
-
-                    field.value=m.body;
-
-                    editor.append(field);
-
-                    editor.append(button(
-                        'Сохранить',
-                        async()=>{
-
-                            await api(
-                                '/api/messages/'+m.id,
-                                'PUT',
-                                {body:field.value}
-                            );
-
-                            closeModal();
-
-                            await loadMessages();
-
-                            loadUsers().catch(()=>{});
-
-                        },
-                        'primary'
-                    ));
-                }
-            ));
-        }
-
-        content.append(button(
-
-            'Удалить у всех',
-
-            ()=>{
-
-                const confirmBox=modal(
-                    'Удалить сообщение?'
-                );
-
-                confirmBox.append(
-                    h(
-                        'div',
-                        'muted',
-                        'Это действие нельзя отменить.'
-                    )
-                );
-
-                confirmBox.append(button(
-
-                    'Подтвердить удаление',
-
-                    async()=>{
-
-                        await api(
-                            '/api/messages/'+m.id,
-                            'DELETE'
-                        );
-
-                        closeModal();
-
-                        await loadMessages();
-
-                        loadUsers().catch(()=>{});
-
-                        toast('Сообщение удалено');
-
-                    },
-
-                    'action danger'
-                ));
-            },
-
-            'action danger'
-        ));
-    }
-}
-
-
-// ==========================================================
-// SEARCH
-// ==========================================================
-
-function openSearch(mode='all'){
-
-    if(!selected) return;
-
-    const content=modal('Поиск в переписке');
-
-    const query=h('input');
-
-    query.placeholder='Что найти?';
-
-    const tabs=h('div','side-tabs');
-
-    tabs.style.padding='0';
-
-    const result=h('div','stack');
-
-    const count=h('div','muted');
-
-    const types=[
-        ['all','Все'],
-        ['pin','📌'],
-        ['favorite','★'],
-        ['media','Медиа'],
-        ['audio','🎙']
-    ];
-
-    let active=mode;
-
-    function render(){
-
-        result.replaceChildren();
-
-        const q=query.value.trim().toLowerCase();
-
-        const list=[...messages].reverse().filter(m=>{
-
-            if(active==='pin' && !m.pinned) return false;
-
-            if(active==='favorite' && !m.favorite){
-                return false;
-            }
-
-            if(active==='media' &&
-               !['image','video','circle'].includes(m.kind)){
-                return false;
-            }
-
-            if(active==='audio' && m.kind!=='audio'){
-                return false;
-            }
-
-            return (
-                messageLabel(m)+' '+(m.filename||'')
-            ).toLowerCase().includes(q);
-        });
-
-        count.textContent=
-            'Найдено: '+list.length+
-            ' · Среди последних 100 сообщений';
-
-        for(const m of list){
-
-            const item=button('',()=>{
-
-                closeModal();
-
-                jumpTo(m.id);
-
-            },'search-item');
-
-            item.append(
-                h(
-                    'small',
-                    'muted',
-                    dateLabel(m.created_at)+
-                    ' · '+formatTime(m.created_at)
-                ),
-
-                h(
-                    'span',
-                    '',
-                    messageLabel(m).slice(0,200)
-                )
-            );
-
-            result.append(item);
-        }
-
-        for(const element of tabs.children){
-
-            element.classList.toggle(
-                'active',
-                element.dataset.mode===active
-            );
-        }
-    }
-
-    types.forEach(([key,label])=>{
-
-        const b=button(label,()=>{
-
-            active=key;
-
-            render();
-
-        },'');
-
-        b.dataset.mode=key;
-
-        tabs.append(b);
-    });
-
-    query.oninput=render;
-
-    content.append(query,tabs,count,result);
-
-    render();
-
-    query.focus();
-}
-
-
-$('searchChat').onclick=()=>openSearch();
-
-
-$('chatMenu').onclick=()=>{
-
-    const content=modal('Меню переписки');
-
-    content.append(
-
-        button('🔍 Поиск сообщений',()=>{
-            openSearch();
-        }),
-
-        button('📌 Закреплённые',()=>{
-            openSearch('pin');
-        }),
-
-        button('⭐ Избранные сообщения',()=>{
-            openSearch('favorite');
-        }),
-
-        button('🖼 Медиафайлы',()=>{
-            openSearch('media');
-        }),
-
-        button('🎙 Голосовые сообщения',()=>{
-            openSearch('audio');
-        }),
-
-        button('🎨 Оформление',openThemes)
-    );
-};
-
-
-// ==========================================================
-// FILES
-// ==========================================================
-
-$('attach').onclick=()=>{
-
-    if(selected) $('file').click();
-};
-
-
-async function upload(file,peer,circle=false){
-
-    if(!file || !peer) return;
-
-    if(file.size>30*1024*1024){
-
-        toast('Файл больше 30 МБ');
-
-        return;
-    }
-
-    const form=new FormData();
-
-    form.append('file',file);
-
-    form.append('receiver_id',peer);
-
-    form.append('circle',circle?'1':'0');
-
-    toast('Загрузка файла…');
-
-    await api('/api/upload','POST',form);
-
-    toast('Файл отправлен');
-
-    if(selected?.id===peer){
-
-        loadMessages(true).catch(()=>{});
-    }
-
-    loadUsers().catch(()=>{});
-}
-
-
-$('file').onchange=async event=>{
-
-    const file=event.target.files[0];
-
-    event.target.value='';
-
-    if(!file || !selected) return;
-
-    const peer=selected.id;
-
-    try{
-
-        await upload(file,peer);
-
-    }catch(e){
-
-        toast(e.message);
-    }
-};
-
-
-// ==========================================================
-// VOICE AND VIDEO RECORDING
-// ==========================================================
-
-function stopTracks(){
-
-    if(mediaStream){
-
-        mediaStream.getTracks().forEach(
-            track=>track.stop()
-        );
-
-        mediaStream=null;
-    }
-
-    $('camera').srcObject=null;
-
-    $('camera').classList.add('hidden');
-
-    $('recording').classList.add('hidden');
-
-    clearInterval(recordingTimer);
-}
-
-
-function cancelRecording(){
-
-    recordingSequence++;
-
-    if(recorder){
-
-        recorder.onstop=null;
-
-        recorder.ondataavailable=null;
-
-        if(recorder.state!=='inactive'){
-
-            try{
-                recorder.stop();
-            }catch{}
-        }
-    }
-
-    recorder=null;
-
-    stopTracks();
-}
-
-
-async function startRecording(video=false){
-
-    if(!selected) return;
-
-    if(recorder){
-
-        toast('Сначала заверши текущую запись');
-
-        return;
-    }
-
-    if(
-        !window.isSecureContext ||
-        !navigator.mediaDevices?.getUserMedia ||
-        !window.MediaRecorder
-    ){
-
-        toast('Для записи необходим HTTPS или localhost');
-
-        return;
-    }
-
-    const sequence=++recordingSequence;
-
-    const peer=selected.id;
-
-    $('voice').disabled=true;
-
-    $('circle').disabled=true;
-
-    try{
-
-        const stream=await navigator.mediaDevices.getUserMedia({
-
-            audio:{
-                echoCancellation:true,
-                noiseSuppression:true,
-                autoGainControl:true
-            },
-
-            video:video ? {
-
-                facingMode:'user',
-
-                width:{ideal:480},
-
-                height:{ideal:480}
-
-            } : false
-        });
-
-        if(
-            sequence!==recordingSequence ||
-            selected?.id!==peer
-        ){
-
-            stream.getTracks().forEach(t=>t.stop());
-
-            return;
-        }
-
-        mediaStream=stream;
-
-        recordingType=video?'video':'audio';
-
-        if(video){
-
-            $('camera').srcObject=stream;
-
-            $('camera').classList.remove('hidden');
-
-            $('camera').play().catch(()=>{});
-        }
-
-        const choices=video
-
-            ? [
-                'video/webm;codecs=vp8,opus',
-                'video/webm',
-                'video/mp4'
-            ]
-
-            : [
-                'audio/webm;codecs=opus',
-                'audio/ogg;codecs=opus',
-                'audio/mp4'
-            ];
-
-        const type=choices.find(
-            t=>MediaRecorder.isTypeSupported(t)
-        );
-
-        const localRecorder=new MediaRecorder(
-
-            stream,
-
-            type ? {mimeType:type} : undefined
-        );
-
-        recorder=localRecorder;
-
-        const chunks=[];
-
-        let total=0;
-
-        const started=Date.now();
-
-        localRecorder.ondataavailable=event=>{
-
-            if(event.data?.size){
-
-                chunks.push(event.data);
-
-                total+=event.data.size;
-
-                if(
-                    total>28*1024*1024 &&
-                    localRecorder.state==='recording'
-                ){
-                    localRecorder.stop();
-                }
-            }
-        };
-
-        localRecorder.onerror=()=>{
-
-            cancelRecording();
-
-            toast('Ошибка записи');
-        };
-
-        localRecorder.onstop=()=>{
-
-            if(sequence!==recordingSequence) return;
-
-            stopTracks();
-
-            recorder=null;
-
-            const mime=localRecorder.mimeType ||
-                (video?'video/webm':'audio/webm');
-
-            const blob=new Blob(chunks,{type:mime});
-
-            if(blob.size<1000){
-
-                toast('Запись слишком короткая');
-
-                return;
-            }
-
-            const ext=video
-
-                ? mime.includes('mp4')
-                    ? '.mp4'
-                    : '.webm'
-
-                : mime.includes('ogg')
-                    ? '.ogg'
-                    : mime.includes('mp4')
-                        ? '.m4a'
-                        : '.weba';
-
-            const file=new File(
-
-                [blob],
-
-                (video?'circle-':'voice-')+
-                Date.now()+ext,
-
-                {type:mime}
-            );
-
-            const content=modal(
-                video?'Предпросмотр кружка':'Предпросмотр голосового'
-            );
-
-            mediaPreviewURL=URL.createObjectURL(blob);
-
-            const preview=h(video?'video':'audio');
-
-            preview.controls=true;
-
-            preview.src=mediaPreviewURL;
-
-            preview.style.width='100%';
-
-            if(video){
-
-                preview.style.aspectRatio='1';
-
-                preview.style.objectFit='cover';
-
-                preview.style.borderRadius='50%';
-
-                preview.playsInline=true;
-            }
-
-            const send=button(
-
-                'Отправить',
-
-                async()=>{
-
-                    if(selected?.id!==peer){
-
-                        toast('Переписка изменилась');
-
-                        return;
-                    }
-
-                    send.disabled=true;
-
-                    try{
-
-                        await upload(file,peer,video);
-
-                        closeModal();
-
-                    }finally{
-
-                        send.disabled=false;
-                    }
-                },
-
-                'primary'
-            );
-
-            content.append(
-
-                preview,
-
-                send,
-
-                button(
-                    'Удалить запись',
-                    closeModal,
-                    'action danger'
-                )
-            );
-        };
-
-        $('recording').classList.remove('hidden');
-
-        $('recordTime').textContent='00:00';
-
-        localRecorder.start(250);
-
-        recordingTimer=setInterval(()=>{
-
-            const seconds=Math.floor(
-                (Date.now()-started)/1000
-            );
-
-            $('recordTime').textContent=
-
-                String(Math.floor(seconds/60))
-                    .padStart(2,'0')
-
-                +':'+
-
-                String(seconds%60)
-                    .padStart(2,'0');
-
-            if(
-                seconds>=(video?30:300) &&
-                localRecorder.state==='recording'
-            ){
-
-                localRecorder.stop();
-            }
-
-        },200);
-
-    }catch(e){
-
-        if(sequence===recordingSequence){
-
-            cancelRecording();
-
-            toast(
-
-                e.name==='NotAllowedError'
-
-                    ? 'Разреши доступ к микрофону и камере'
-
-                    : 'Не удалось начать запись'
-            );
-        }
-
-    }finally{
-
-        if(selected) paintHeader();
-    }
-}
-
-
-$('voice').onclick=()=>startRecording(false);
-
-$('circle').onclick=()=>startRecording(true);
-
-$('cancelRecord').onclick=cancelRecording;
-
-$('stopRecord').onclick=()=>{
-
-    if(recorder?.state==='recording'){
-        recorder.stop();
-    }
-};
-
-
-window.addEventListener('pagehide',()=>{
-
-    saveDraft();
-
-    cancelRecording();
-});
-
-
-// ==========================================================
-// PROFILES
-// ==========================================================
-
-function editProfile(){
-
-    const content=modal('Мой профиль');
-
-    const av=avatar(me);
-
-    av.classList.add('big');
-
-    const name=h('input');
-
-    name.value=me.display_name;
-
-    name.placeholder='Отображаемое имя';
-
-    name.maxLength=40;
-
-    const status=h('input');
-
-    status.value=me.status||'';
-
-    status.placeholder='Статус';
-
-    status.maxLength=80;
-
-    const bio=h('textarea');
-
-    bio.value=me.bio||'';
-
-    bio.rows=4;
-
-    bio.placeholder='О себе';
-
-    bio.maxLength=300;
-
-    content.append(
-
-        av,
-
-        h('div','muted','@'+me.username),
-
-        name,
-
-        status,
-
-        bio,
-
-        button(
-
-            'Сохранить профиль',
-
-            async()=>{
-
-                await api('/api/me','PUT',{
-
-                    display_name:name.value,
-
-                    bio:bio.value,
-
-                    status:status.value,
-
-                    theme:me.theme
-                });
-
-                const data=await api('/api/me');
-
-                me=data.user;
-
-                paintMe();
-
-                closeModal();
-
-                toast('Профиль сохранён');
-
-            },
-
-            'primary'
-        )
-    );
-}
-
-
-$('meButton').onclick=editProfile;
-
-
-$('peer').onclick=()=>{
-
-    if(!selected || selected.saved) return;
-
-    const user=selected;
-
-    const content=modal('Профиль');
-
-    const av=avatar(user);
-
-    av.classList.add('big');
-
-    content.append(
-
-        av,
-
-        h('h2','',user.display_name),
-
-        h('div','muted','@'+user.username),
-
-        h(
-            'div',
-            '',
-            user.status || 'Статус не указан'
-        ),
-
-        h(
-            'div',
-            'muted',
-            user.bio || 'Пользователь ничего не рассказал о себе'
-        ),
-
-        button(
-
-            user.blocked_by_me
-                ? 'Разблокировать'
-                : 'Заблокировать',
-
-            async()=>{
-
-                const data=await api(
-                    '/api/block/'+user.id,
-                    'POST'
-                );
-
-                closeModal();
-
-                await loadUsers();
-
-                toast(
-                    data.blocked
-                        ? 'Пользователь заблокирован'
-                        : 'Пользователь разблокирован'
-                );
-
-            },
-
-            'action danger'
-        )
-    );
-};
-
-
-// ==========================================================
-// THEMES
-// ==========================================================
-
-const themes=[
-
-    ['nebula','Nebula','#9767ed','#55359a'],
-
-    ['ocean','Ocean','#168acb','#204893'],
-
-    ['sakura','Sakura','#d35b94','#884398'],
-
-    ['emerald','Emerald','#15957a','#0b5845'],
-
-    ['blackout','Blackout','#303039','#050505'],
-
-    ['sunset','Sunset','#e87252','#922e67']
-];
-
-
-function openThemes(){
-
-    const content=modal('ZERO Themes');
-
-    content.append(
-
-        h(
-            'div',
-            'muted',
-            'Выбери оформление приложения'
-        )
-    );
-
-    const grid=h('div','theme-grid');
-
-    themes.forEach(([key,name,a,b])=>{
-
-        const option=button(
-
-            (me.theme===key?'✓ ':'')+name,
-
-            async()=>{
-
-                await api('/api/me','PUT',{
-
-                    display_name:me.display_name,
-
-                    bio:me.bio,
-
-                    status:me.status,
-
-                    theme:key
-                });
-
-                me.theme=key;
-
-                document.body.dataset.theme=key;
-
-                closeModal();
-
-                toast('Установлена тема '+name);
-
-            },
-
-            'theme-option'
-        );
-
-        option.style.background=
-            'linear-gradient(135deg,'+a+','+b+')';
-
-        grid.append(option);
-    });
-
-    content.append(grid);
-}
-
-
-// ==========================================================
-// SETTINGS
-// ==========================================================
-
-$('settings').onclick=()=>{
-
-    const content=modal('Настройки ZERO');
-
-    content.append(
-
-        button(
-            '👤 Мой профиль',
-            editProfile
-        ),
-
-        button(
-            '🎨 Оформление',
-            openThemes
-        ),
-
-        button(
-            '⭐ Личные заметки',
-            ()=>{
-
-                openChat({
-
-                    ...me,
-
-                    saved:true,
-
-                    display_name:'Избранное',
-
-                    online:false
-                });
-            }
-        ),
-
-        button(
-
-            '👁 Режим конфиденциальности',
-
-            ()=>{
-
-                document.body.classList.toggle(
-                    'privacy'
-                );
-
-                closeModal();
-
-                toast(
-
-                    document.body.classList.contains(
-                        'privacy'
-                    )
-
-                    ? 'Размытие включено'
-
-                    : 'Размытие отключено'
-                );
-            }
-        ),
-
-        button(
-
-            '🚫 Заблокированные пользователи',
-
-            ()=>{
-
-                const list=modal(
-                    'Заблокированные'
-                );
-
-                const blocked=users.filter(
-                    user=>user.blocked_by_me
-                );
-
-                if(!blocked.length){
-
-                    list.append(
-                        h(
-                            'div',
-                            'muted',
-                            'Нет заблокированных пользователей'
-                        )
-                    );
-                }
-
-                blocked.forEach(user=>{
-
-                    list.append(button(
-
-                        user.display_name+
-                        ' — разблокировать',
-
-                        async()=>{
-
-                            await api(
-                                '/api/block/'+user.id,
-                                'POST'
-                            );
-
-                            await loadUsers();
-
-                            closeModal();
-
-                            toast('Пользователь разблокирован');
-                        }
-                    ));
-                });
-            }
-        ),
-
-        button(
-
-            'Выйти из аккаунта',
-
-            ()=>{
-
-                const confirmBox=modal(
-                    'Выйти из ZERO?'
-                );
-
-                confirmBox.append(
-
-                    h(
-                        'div',
-                        'muted',
-                        'Для продолжения потребуется повторный вход.'
-                    ),
-
-                    button(
-
-                        'Выйти',
-
-                        async()=>{
-
-                            await api(
-                                '/api/logout',
-                                'POST'
-                            );
-
-                            leave();
-                        },
-
-                        'action danger'
-                    ),
-
-                    button(
-                        'Отмена',
-                        closeModal
-                    )
-                );
-            },
-
-            'action danger'
-        ),
-
-        h(
-            'div',
-            'muted',
-            'ZERO 1.0 · Reborn Edition'
-        )
-    );
-};
-
-
-// ==========================================================
-// START
-// ==========================================================
-
-document.addEventListener('visibilitychange',()=>{
-
-    if(!document.hidden && me){
-
-        api('/api/presence','POST').catch(()=>{});
-
-        loadUsers().catch(()=>{});
-
-        if(selected){
-            loadMessages().catch(()=>{});
-        }
-    }
-});
-
-
-enter().catch(()=>{
-
-    if(!me){
-
-        $('auth').classList.remove('hidden');
-
-        $('shell').classList.add('hidden');
-    }
-});
-
-</script>
-
-</body>
-
-</html>
+# =============================================
+# Профили
+# =============================================
+
+PROFILE_COLUMNS = """
+    id,
+    username,
+    display_name,
+    status,
+    bio,
+    created_at,
+    online_text,
+    offline_text,
+    online_color,
+    offline_color,
+    last_seen,
+    privacy_online,
+    avatar_data,
+    cover_data,
+    avatar_ring_color,
+    avatar_ring_opacity,
+    avatar_ring_width
 """
 
 
-# ============================================================
-# ROUTES
-# ============================================================
+def get_profile_data(user_id):
 
-@app.get("/")
-def index():
-    return Response(
-        PAGE,
-        content_type="text/html; charset=utf-8"
+    columns = PROFILE_COLUMNS
+
+    if user_id == uid():
+
+        columns += """
+            ,show_custom_statuses
+            ,animations_enabled
+            ,animations_config
+            ,receipt_read_color
+            ,privacy_typing
+            ,privacy_receipts
+            ,notification_preview
+        """
+
+    person = one(
+        f"""
+        SELECT {columns}
+        FROM users
+        WHERE id=?
+        """,
+        (user_id,),
     )
 
+    if not person:
+        return None
 
-@app.get("/health")
-def health():
+    own = user_id == uid()
+
+    privacy_online = person["privacy_online"]
+
+    format_person(person)
+
+    if own:
+        person["privacy_online"] = bool(
+            privacy_online
+        )
+
+    mine = one(
+        """
+        SELECT 1 FROM user_blocks
+
+        WHERE blocker_id=?
+        AND blocked_id=?
+        """,
+        (
+            uid(),
+            user_id,
+        ),
+    )
+
+    theirs = one(
+        """
+        SELECT 1 FROM user_blocks
+
+        WHERE blocker_id=?
+        AND blocked_id=?
+        """,
+        (
+            user_id,
+            uid(),
+        ),
+    )
+
+    person["blocked_by_me"] = bool(mine)
+    person["blocked_me"] = bool(theirs)
+
+    if (mine or theirs) and not own:
+
+        person["is_online"] = False
+        person["last_seen"] = None
+        person["online_text"] = ""
+        person["offline_text"] = ""
+        person["bio"] = ""
+        person["cover_data"] = ""
+        person["avatar_data"] = ""
+        person["status"] = ""
+
+    return person
+
+
+@app.get("/api/profile/<int:user_id>")
+@auth_required
+def profile(user_id):
+
+    person = get_profile_data(user_id)
+
+    if not person:
+        return error(
+            "Пользователь не найден",
+            404,
+        )
+
+    return jsonify(profile=person)
+
+
+ANIMATION_KEYS = {
+    "chat_selection",
+    "screen_transitions",
+    "tab_transitions",
+    "message_appearance",
+    "message_delete",
+    "windows",
+    "button_effects",
+    "branding",
+    "unread",
+    "loading",
+    "recording",
+    "media_playback",
+}
+
+
+IMAGE_PATTERN = re.compile(
+    r"^data:image/(?:png|jpeg|webp);"
+    r"base64,[A-Za-z0-9+/=]+$"
+)
+
+
+@app.put("/api/me")
+@auth_required
+def update_me():
+
+    if not rate_ok(
+        f"profile:{uid()}",
+        20,
+        60,
+    ):
+        return too_many()
+
+    data = payload()
+
+    current = get_profile_data(uid())
+
+    if not data:
+        return error("Нет данных для сохранения")
+
+    def field(key, default=""):
+
+        return data.get(
+            key,
+            current.get(key, default),
+        )
+
+    display_name = clean_text(
+        field("display_name")
+    )
+
+    status = clean_text(
+        field("status")
+    )
+
+    bio = field("bio")
+
+    if not isinstance(bio, str):
+        return error("Некорректное описание")
+
+    bio = bio.strip()
+
+    online_text = clean_text(
+        field("online_text")
+    )
+
+    offline_text = clean_text(
+        field("offline_text")
+    )
+
+    if len(display_name) > 32:
+        return error("Имя — до 32 символов")
+
+    if len(status) > 60:
+        return error("Подпись — до 60 символов")
+
+    if len(bio) > 300:
+        return error("Описание — до 300 символов")
+
+    if max(
+        len(online_text),
+        len(offline_text),
+    ) > 32:
+        return error("Статус — до 32 символов")
+
+    avatar = field("avatar_data")
+    cover = field("cover_data")
+
+    for image, limit in (
+        (avatar, 200000),
+        (cover, 800000),
+    ):
+
+        if not isinstance(image, str):
+            return error("Некорректное изображение")
+
+        if image and (
+            len(image) > limit
+            or not IMAGE_PATTERN.fullmatch(image)
+        ):
+            return error(
+                "Неверный формат или размер изображения"
+            )
+
+    animation_config = field(
+        "animations_config",
+        {},
+    )
+
+    if isinstance(animation_config, str):
+
+        try:
+            animation_config = json.loads(
+                animation_config
+            )
+        except ValueError:
+            animation_config = {}
+
+    if not isinstance(animation_config, dict):
+        animation_config = {}
+
+    animation_config = {
+        key: bool(
+            animation_config.get(key, False)
+        )
+        for key in ANIMATION_KEYS
+    }
+
+    values = (
+        display_name,
+        status,
+        bio,
+        online_text,
+        offline_text,
+
+        valid_color(
+            field("online_color"),
+            "#62dfa0",
+        ),
+
+        valid_color(
+            field("offline_color"),
+            "#a69bbd",
+        ),
+
+        bool(
+            field("show_custom_statuses", True)
+        ),
+
+        avatar,
+        cover,
+
+        valid_color(
+            field("avatar_ring_color"),
+            "#8064bd",
+        ),
+
+        clamp(
+            field("avatar_ring_opacity"),
+            0,
+            1,
+            1,
+        ),
+
+        int(
+            clamp(
+                field("avatar_ring_width"),
+                0,
+                12,
+                5,
+            )
+        ),
+
+        bool(
+            field("animations_enabled", True)
+        ),
+
+        json.dumps(
+            animation_config,
+            separators=(",", ":"),
+        ),
+
+        valid_color(
+            field("receipt_read_color"),
+            "#c6a8ff",
+        ),
+
+        utc_now(),
+
+        uid(),
+    )
+
+    with transaction() as connection:
+
+        connection.execute(
+            """
+            UPDATE users SET
+
+                display_name=?,
+                status=?,
+                bio=?,
+
+                online_text=?,
+                offline_text=?,
+
+                online_color=?,
+                offline_color=?,
+
+                show_custom_statuses=?,
+
+                avatar_data=?,
+                cover_data=?,
+
+                avatar_ring_color=?,
+                avatar_ring_opacity=?,
+                avatar_ring_width=?,
+
+                animations_enabled=?,
+                animations_config=?,
+
+                receipt_read_color=?,
+
+                profile_updated_at=?
+
+            WHERE id=?
+            """,
+            values,
+        )
+
     return jsonify(
-        status="ok",
-        application="ZERO",
-        version="1.0"
+        profile=get_profile_data(uid())
     )
 
 
-# ============================================================
-# START
-# ============================================================
+# =============================================
+# Блокировки
+# =============================================
+
+@app.route(
+    "/api/block/<int:peer>",
+    methods=["GET", "POST", "DELETE"],
+)
+@auth_required
+def manage_block(peer):
+
+    current = uid()
+
+    if peer == current:
+        return error(
+            "Нельзя заблокировать себя"
+        )
+
+    if not one(
+        "SELECT id FROM users WHERE id=?",
+        (peer,),
+    ):
+        return error(
+            "Пользователь не найден",
+            404,
+        )
+
+    if request.method == "GET":
+
+        mine = one(
+            """
+            SELECT 1 FROM user_blocks
+            WHERE blocker_id=? AND blocked_id=?
+            """,
+            (current, peer),
+        )
+
+        theirs = one(
+            """
+            SELECT 1 FROM user_blocks
+            WHERE blocker_id=? AND blocked_id=?
+            """,
+            (peer, current),
+        )
+
+        return jsonify(
+            blocked_by_me=bool(mine),
+            blocked_me=bool(theirs),
+            blocked=bool(mine or theirs),
+        )
+
+    with transaction() as connection:
+
+        if request.method == "POST":
+
+            connection.execute(
+                """
+                INSERT INTO user_blocks(
+                    blocker_id,
+                    blocked_id
+                )
+                VALUES(?,?)
+
+                ON CONFLICT DO NOTHING
+                """,
+                (
+                    current,
+                    peer,
+                ),
+            )
+
+            connection.execute(
+                """
+                DELETE FROM chat_typing
+
+                WHERE (
+                    sender_id=?
+                    AND receiver_id=?
+                )
+                OR (
+                    sender_id=?
+                    AND receiver_id=?
+                )
+                """,
+                (
+                    current,
+                    peer,
+                    peer,
+                    current,
+                ),
+            )
+
+        else:
+
+            connection.execute(
+                """
+                DELETE FROM user_blocks
+
+                WHERE blocker_id=?
+                AND blocked_id=?
+                """,
+                (
+                    current,
+                    peer,
+                ),
+            )
+
+    return jsonify(
+        ok=True,
+        blocked=blocked(current, peer),
+    )
+
+
+@app.get("/api/blocks")
+@auth_required
+def blocked_users():
+
+    rows = many(
+        """
+        SELECT
+
+            u.id,
+            u.username,
+            u.display_name,
+
+            b.created_at AS blocked_at
+
+        FROM user_blocks b
+
+        JOIN users u
+            ON u.id=b.blocked_id
+
+        WHERE b.blocker_id=?
+
+        ORDER BY b.created_at DESC
+        """,
+        (uid(),),
+    )
+
+    return jsonify(users=rows)
+
+
+# =============================================
+# Работа с сообщениями
+# =============================================
+
+MESSAGE_FIELDS = """
+    m.id,
+    m.sender_id,
+    m.receiver_id,
+    m.body,
+    m.created_at,
+    m.client_id,
+    m.delivered_at,
+    m.read_at,
+    m.edited_at,
+    m.reply_to,
+    m.forwarded_from
+"""
+
+
+def message_by_client(current, client_id):
+
+    if not client_id:
+        return None
+
+    return one(
+        f"""
+        SELECT {MESSAGE_FIELDS}
+
+        FROM messages m
+
+        WHERE m.sender_id=?
+        AND m.client_id=?
+        """,
+        (
+            current,
+            client_id,
+        ),
+    )
+
+
+def message_by_id(mid):
+
+    return one(
+        f"""
+        SELECT {MESSAGE_FIELDS}
+
+        FROM messages m
+
+        WHERE m.id=?
+        """,
+        (mid,),
+    )
+
+
+def render_messages(rows, current):
+
+    if not rows:
+        return []
+
+    rows = add_message_features(
+        rows,
+        current,
+    )
+
+    reply_ids = list({
+        row["reply_to"]
+        for row in rows
+        if row.get("reply_to")
+    })
+
+    reply_map = {}
+
+    if reply_ids:
+
+        marks = ",".join(
+            "?" for _ in reply_ids
+        )
+
+        replies = many(
+            f"""
+            SELECT
+
+                m.id,
+                m.sender_id,
+                m.receiver_id,
+                m.body,
+
+                a.kind
+
+            FROM messages m
+
+            LEFT JOIN attachments a
+                ON a.message_id=m.id
+
+            WHERE m.id IN ({marks})
+
+            AND (
+                m.sender_id=?
+                OR m.receiver_id=?
+            )
+
+            AND NOT EXISTS(
+                SELECT 1
+
+                FROM hidden_messages h
+
+                WHERE h.message_id=m.id
+                AND h.user_id=?
+            )
+            """,
+            [
+                *reply_ids,
+                current,
+                current,
+                current,
+            ],
+        )
+
+        reply_map = {
+            row["id"]: row
+            for row in replies
+        }
+
+    for message in rows:
+
+        original = reply_map.get(
+            message.get("reply_to")
+        )
+
+        if original:
+
+            original_pair = {
+                original["sender_id"],
+                original["receiver_id"],
+            }
+
+            message_pair = {
+                message["sender_id"],
+                message["receiver_id"],
+            }
+
+            if original_pair != message_pair:
+                original = None
+
+        if original:
+
+            message["reply"] = {
+                "id": original["id"],
+                "sender_id": original["sender_id"],
+                "body": original["body"][:180],
+                "kind": original["kind"],
+            }
+
+        else:
+
+            message["reply"] = None
+
+    return rows
+
+
+def peer_exists(peer):
+
+    return bool(
+        one(
+            """
+            SELECT id FROM users
+            WHERE id=?
+            """,
+            (peer,),
+        )
+    )
+
+
+def chat_cursor(current, peer):
+
+    result = one(
+        """
+        SELECT COALESCE(MAX(id),0) AS cursor
+
+        FROM chat_events
+
+        WHERE user_id=?
+        AND peer_id=?
+        """,
+        (
+            current,
+            peer,
+        ),
+    )
+
+    return int(result["cursor"])
+
+
+# =============================================
+# История сообщений с пагинацией
+# =============================================
+
+@app.get("/api/messages/<int:peer>")
+@auth_required
+def get_messages(peer):
+
+    current = uid()
+
+    if blocked(current, peer):
+        return error(
+            "Переписка недоступна",
+            403,
+        )
+
+    if not peer_exists(peer):
+        return error(
+            "Пользователь не найден",
+            404,
+        )
+
+    limit = safe_int(
+        request.args.get("limit"),
+        60,
+    )
+
+    limit = min(100, max(1, limit))
+
+    before = safe_int(
+        request.args.get("before"),
+        0,
+    )
+
+    after = safe_int(
+        request.args.get("after"),
+        0,
+    )
+
+    if (
+        before < 0
+        or after < 0
+        or before > 9223372036854775807
+        or after > 9223372036854775807
+        or (before and after)
+    ):
+        return error(
+            "Некорректный диапазон сообщений"
+        )
+
+    cursor = chat_cursor(current, peer)
+
+    sql = f"""
+        SELECT {MESSAGE_FIELDS}
+
+        FROM messages m
+
+        WHERE (
+            (
+                m.sender_id=?
+                AND m.receiver_id=?
+            )
+            OR (
+                m.sender_id=?
+                AND m.receiver_id=?
+            )
+        )
+
+        AND NOT EXISTS(
+            SELECT 1
+
+            FROM hidden_messages h
+
+            WHERE h.message_id=m.id
+            AND h.user_id=?
+        )
+    """
+
+    params = [
+        current,
+        peer,
+        peer,
+        current,
+        current,
+    ]
+
+    if before:
+
+        sql += " AND m.id<?"
+        params.append(before)
+
+    if after:
+
+        sql += " AND m.id>?"
+        params.append(after)
+
+    if after:
+        sql += " ORDER BY m.id ASC"
+    else:
+        sql += " ORDER BY m.id DESC"
+
+    sql += " LIMIT ?"
+
+    params.append(limit + 1)
+
+    rows = many(sql, params)
+
+    has_more = len(rows) > limit
+
+    rows = rows[:limit]
+
+    if not after:
+        rows.reverse()
+
+    undelivered = [
+        row["id"]
+        for row in rows
+        if (
+            row["receiver_id"] == current
+            and row["sender_id"] != current
+            and not row["delivered_at"]
+        )
+    ]
+
+    if undelivered:
+
+        marks = ",".join(
+            "?" for _ in undelivered
+        )
+
+        stamp = utc_now()
+
+        with transaction() as connection:
+
+            connection.execute(
+                f"""
+                UPDATE messages
+
+                SET delivered_at=?
+
+                WHERE id IN ({marks})
+
+                AND receiver_id=?
+                AND delivered_at IS NULL
+                """,
+                [
+                    stamp,
+                    *undelivered,
+                    current,
+                ],
+            )
+
+            event(
+                peer,
+                current,
+                None,
+                "delivery",
+            )
+
+        undelivered_ids = set(undelivered)
+
+        for row in rows:
+
+            if row["id"] in undelivered_ids:
+                row["delivered_at"] = stamp
+
+    peer_settings = one(
+        """
+        SELECT privacy_receipts
+        FROM users
+        WHERE id=?
+        """,
+        (peer,),
+    )
+
+    if (
+        peer != current
+        and not peer_settings["privacy_receipts"]
+    ):
+
+        for row in rows:
+
+            if row["sender_id"] == current:
+                row["read_at"] = None
+
+    return jsonify(
+        messages=render_messages(
+            rows,
+            current,
+        ),
+
+        has_more=has_more,
+
+        cursor=cursor,
+
+        oldest_id=(
+            rows[0]["id"]
+            if rows else None
+        ),
+
+        newest_id=(
+            rows[-1]["id"]
+            if rows else None
+        ),
+    )
+
+
+# =============================================
+# Отправка сообщения
+# =============================================
+
+@app.post("/api/messages")
+@auth_required
+def send_message():
+
+    current = uid()
+    data = payload()
+
+    peer = data.get("receiver_id")
+    body = data.get("body")
+
+    client_id = data.get("client_id")
+    reply_to = data.get("reply_to")
+
+    if type(peer) is not int or not (
+        1 <= peer <= 2147483647
+    ):
+        return error(
+            "Некорректный собеседник"
+        )
+
+    if not isinstance(body, str):
+        return error(
+            "Неверный текст сообщения"
+        )
+
+    body = body.strip()
+
+    if not 1 <= len(body) <= MAX_MESSAGE_LENGTH:
+        return error(
+            "Сообщение должно содержать от 1 до 2000 символов"
+        )
+
+    if client_id is not None:
+
+        if (
+            not isinstance(client_id, str)
+            or not 1 <= len(client_id) <= 64
+        ):
+            return error(
+                "Некорректный идентификатор сообщения"
+            )
+
+    if blocked(current, peer):
+        return error(
+            "Переписка заблокирована",
+            403,
+        )
+
+    if not peer_exists(peer):
+        return error(
+            "Пользователь не найден",
+            404,
+        )
+
+    def duplicate_response(existing):
+
+        if (
+            existing["receiver_id"] != peer
+            or existing["body"] != body
+            or existing.get("reply_to") != reply_to
+        ):
+            return error(
+                "Идентификатор уже используется",
+                409,
+            )
+
+        return jsonify(
+            ok=True,
+            duplicate=True,
+            message=render_messages(
+                [existing],
+                current,
+            )[0],
+        )
+
+    previous = message_by_client(
+        current,
+        client_id,
+    )
+
+    if previous:
+        return duplicate_response(previous)
+
+    if not rate_ok(
+        f"message:{current}",
+        30,
+        10,
+    ):
+        return too_many()
+
+    if reply_to is not None:
+
+        if type(reply_to) is not int:
+            return error(
+                "Некорректный ответ"
+            )
+
+        original = one(
+            """
+            SELECT m.id
+
+            FROM messages m
+
+            WHERE m.id=?
+
+            AND (
+                (
+                    m.sender_id=?
+                    AND m.receiver_id=?
+                )
+                OR (
+                    m.sender_id=?
+                    AND m.receiver_id=?
+                )
+            )
+
+            AND NOT EXISTS(
+                SELECT 1 FROM hidden_messages h
+
+                WHERE h.user_id=?
+                AND h.message_id=m.id
+            )
+            """,
+            (
+                reply_to,
+                current,
+                peer,
+                peer,
+                current,
+                current,
+            ),
+        )
+
+        if not original:
+            return error(
+                "Исходное сообщение недоступно",
+                404,
+            )
+
+    stamp = utc_now()
+
+    try:
+
+        with transaction() as connection:
+
+            mid = insert_id(
+                """
+                INSERT INTO messages(
+
+                    sender_id,
+                    receiver_id,
+
+                    body,
+                    client_id,
+
+                    reply_to,
+
+                    delivered_at,
+                    read_at
+
+                )
+
+                VALUES(?,?,?,?,?,?,?)
+                """,
+                (
+                    current,
+                    peer,
+                    body,
+                    client_id,
+                    reply_to,
+
+                    stamp if current == peer else None,
+                    stamp if current == peer else None,
+                ),
+            )
+
+            connection.execute(
+                """
+                DELETE FROM chat_typing
+
+                WHERE sender_id=?
+                AND receiver_id=?
+                """,
+                (
+                    current,
+                    peer,
+                ),
+            )
+
+            # Удаляем только тот черновик,
+            # который совпадает с отправленным текстом.
+
+            connection.execute(
+                """
+                UPDATE chat_drafts
+
+                SET body='',
+                    revision=revision+1,
+                    updated_at=?
+
+                WHERE user_id=?
+                AND peer_id=?
+                AND body=?
+                """,
+                (
+                    int(time.time() * 1000),
+                    current,
+                    peer,
+                    body,
+                ),
+            )
+
+            conversation_event(
+                current,
+                peer,
+                mid,
+                "message",
+            )
+
+            message = message_by_id(mid)
+
+    except DB_ERRORS:
+
+        previous = message_by_client(
+            current,
+            client_id,
+        )
+
+        if previous:
+            return duplicate_response(previous)
+
+        return error(
+            "Не удалось сохранить сообщение",
+            409,
+        )
+
+    return jsonify(
+        ok=True,
+
+        message=render_messages(
+            [message],
+            current,
+        )[0],
+    ), 201
+
+
+# =============================================
+# Прочтение сообщений
+# =============================================
+
+@app.post("/api/messages/<int:peer>/read")
+@auth_required
+def mark_read(peer):
+
+    current = uid()
+
+    if blocked(current, peer):
+        return error(
+            "Переписка недоступна",
+            403,
+        )
+
+    if not peer_exists(peer):
+        return error(
+            "Пользователь не найден",
+            404,
+        )
+
+    data = payload()
+
+    up_to = data.get("up_to")
+
+    if up_to is not None and (
+        type(up_to) is not int
+        or not 1 <= up_to <= 9223372036854775807
+    ):
+        return error(
+            "Некорректный номер сообщения"
+        )
+
+    stamp = utc_now()
+
+    sql = """
+        UPDATE messages
+
+        SET read_at=?,
+
+            delivered_at=COALESCE(
+                delivered_at,?
+            )
+
+        WHERE sender_id=?
+        AND receiver_id=?
+
+        AND read_at IS NULL
+    """
+
+    params = [
+        stamp,
+        stamp,
+        peer,
+        current,
+    ]
+
+    if up_to is not None:
+
+        sql += " AND id<=?"
+
+        params.append(up_to)
+
+    with transaction() as connection:
+
+        result = connection.execute(
+            sql,
+            params,
+        )
+
+        changed = result.rowcount
+
+        if changed:
+
+            event(
+                current,
+                peer,
+                None,
+                "read_local",
+            )
+
+            if (
+                peer != current
+                and g.user["privacy_receipts"]
+            ):
+                event(
+                    peer,
+                    current,
+                    None,
+                    "read",
+                )
+
+    return jsonify(
+        ok=True,
+        changed=changed,
+        read_at=stamp,
+    )
+
+
+# =============================================
+# Редактирование сообщений
+# =============================================
+
+@app.patch("/api/messages/<int:mid>")
+@auth_required
+def edit_message(mid):
+
+    current = uid()
+
+    if not rate_ok(
+        f"edit:{current}",
+        30,
+        60,
+    ):
+        return too_many()
+
+    body = payload().get("body")
+
+    if not isinstance(body, str):
+        return error(
+            "Некорректный текст"
+        )
+
+    body = body.strip()
+
+    if not 1 <= len(body) <= MAX_MESSAGE_LENGTH:
+        return error(
+            "Текст должен содержать от 1 до 2000 символов"
+        )
+
+    message = one(
+        """
+        SELECT id,sender_id,receiver_id,body
+
+        FROM messages
+
+        WHERE id=?
+        AND sender_id=?
+        """,
+        (
+            mid,
+            current,
+        ),
+    )
+
+    if not message:
+        return error(
+            "Сообщение недоступно",
+            404,
+        )
+
+    peer = message["receiver_id"]
+
+    if blocked(current, peer):
+        return error(
+            "Переписка недоступна",
+            403,
+        )
+
+    if body == message["body"]:
+        return jsonify(
+            ok=True,
+            changed=False,
+        )
+
+    edited_at = utc_now()
+
+    with transaction() as connection:
+
+        result = connection.execute(
+            """
+            UPDATE messages
+
+            SET body=?,
+                edited_at=?
+
+            WHERE id=?
+            AND sender_id=?
+            """,
+            (
+                body,
+                edited_at,
+                mid,
+                current,
+            ),
+        )
+
+        if result.rowcount != 1:
+            return error(
+                "Сообщение уже удалено",
+                404,
+            )
+
+        conversation_event(
+            current,
+            peer,
+            mid,
+            "edit",
+        )
+
+    return jsonify(
+        ok=True,
+        changed=True,
+        body=body,
+        edited_at=edited_at,
+    )
+
+
+# =============================================
+# Удаление сообщений
+# =============================================
+
+@app.delete("/api/messages/<int:mid>")
+@auth_required
+def delete_message(mid):
+
+    current = uid()
+
+    message = one(
+        """
+        SELECT id,sender_id,receiver_id
+
+        FROM messages
+
+        WHERE id=?
+        AND sender_id=?
+        """,
+        (
+            mid,
+            current,
+        ),
+    )
+
+    if not message:
+        return error(
+            "Сообщение недоступно",
+            404,
+        )
+
+    files = many(
+        """
+        SELECT storage_name
+        FROM attachments
+
+        WHERE message_id=?
+        """,
+        (mid,),
+    )
+
+    with transaction() as connection:
+
+        result = connection.execute(
+            """
+            DELETE FROM messages
+
+            WHERE id=?
+            AND sender_id=?
+            """,
+            (
+                mid,
+                current,
+            ),
+        )
+
+        if result.rowcount == 1:
+
+            conversation_event(
+                current,
+                message["receiver_id"],
+                mid,
+                "delete",
+            )
+
+    if result.rowcount == 1:
+        delete_media_files(files)
+
+    return jsonify(ok=True)
+
+
+# =============================================
+# Синхронизация изменений диалога
+# =============================================
+
+@app.get("/api/chats/<int:peer>/events")
+@auth_required
+def chat_events(peer):
+
+    current = uid()
+
+    if blocked(current, peer):
+        return error(
+            "Чат недоступен",
+            403,
+        )
+
+    if not peer_exists(peer):
+        return error(
+            "Чат не найден",
+            404,
+        )
+
+    after = safe_int(
+        request.args.get("after"),
+        0,
+    )
+
+    if not 0 <= after <= 9223372036854775807:
+        return error(
+            "Некорректный курсор"
+        )
+
+    rows = many(
+        """
+        SELECT
+
+            id,
+            message_id,
+            event_type,
+            created_at
+
+        FROM chat_events
+
+        WHERE user_id=?
+        AND peer_id=?
+        AND id>?
+
+        ORDER BY id ASC
+
+        LIMIT 101
+        """,
+        (
+            current,
+            peer,
+            after,
+        ),
+    )
+
+    has_more = len(rows) > 100
+
+    rows = rows[:100]
+
+    changed_ids = {
+        row["message_id"]
+
+        for row in rows
+
+        if row["message_id"] is not None
+
+        and row["event_type"] in {
+            "message",
+            "edit",
+            "reaction",
+            "favorite",
+        }
+    }
+
+    messages = []
+
+    if changed_ids:
+
+        marks = ",".join(
+            "?" for _ in changed_ids
+        )
+
+        messages = many(
+            f"""
+            SELECT {MESSAGE_FIELDS}
+
+            FROM messages m
+
+            WHERE m.id IN ({marks})
+
+            AND (
+                (
+                    m.sender_id=?
+                    AND m.receiver_id=?
+                )
+                OR (
+                    m.sender_id=?
+                    AND m.receiver_id=?
+                )
+            )
+
+            AND NOT EXISTS(
+                SELECT 1
+
+                FROM hidden_messages h
+
+                WHERE h.user_id=?
+                AND h.message_id=m.id
+            )
+
+            ORDER BY m.id ASC
+            """,
+            [
+                *changed_ids,
+                current,
+                peer,
+                peer,
+                current,
+                current,
+            ],
+        )
+
+    settings = one(
+        """
+        SELECT privacy_receipts
+        FROM users
+        WHERE id=?
+        """,
+        (peer,),
+    )
+
+    if (
+        peer != current
+        and not settings["privacy_receipts"]
+    ):
+
+        for message in messages:
+
+            if message["sender_id"] == current:
+                message["read_at"] = None
+
+    return jsonify(
+        events=rows,
+
+        messages=render_messages(
+            messages,
+            current,
+        ),
+
+        cursor=(
+            rows[-1]["id"]
+            if rows else after
+        ),
+
+        has_more=has_more,
+
+        refresh_receipts=any(
+            item["event_type"] in {
+                "read",
+                "delivery",
+            }
+            for item in rows
+        ),
+    )
+
+
+# =============================================
+# Уведомления
+# =============================================
+
+@app.get("/api/notifications")
+@auth_required
+def notifications():
+
+    current = uid()
+
+    after_raw = request.args.get("after")
+
+    maximum = one(
+        """
+        SELECT COALESCE(MAX(id),0) AS cursor
+
+        FROM messages
+
+        WHERE receiver_id=?
+        """,
+        (current,),
+    )
+
+    upper = int(maximum["cursor"])
+
+    if after_raw is None:
+        return jsonify(
+            cursor=upper,
+            notifications=[],
+        )
+
+    after = safe_int(after_raw, -1)
+
+    if not 0 <= after <= 9223372036854775807:
+        return error(
+            "Некорректный курсор"
+        )
+
+    rows = many(
+        """
+        SELECT
+
+            m.id,
+            m.sender_id,
+            m.body,
+            m.created_at,
+
+            u.username,
+            u.display_name,
+
+            a.kind,
+
+            s.alias
+
+        FROM messages m
+
+        JOIN users u
+            ON u.id=m.sender_id
+
+        LEFT JOIN attachments a
+            ON a.message_id=m.id
+
+        LEFT JOIN chat_settings s
+
+            ON s.user_id=?
+            AND s.peer_id=m.sender_id
+
+        WHERE m.receiver_id=?
+
+        AND m.sender_id<>?
+
+        AND m.id>?
+        AND m.id<=?
+
+        AND m.read_at IS NULL
+
+        AND COALESCE(s.muted,0)=0
+
+        AND NOT EXISTS(
+            SELECT 1 FROM user_blocks b
+
+            WHERE (
+                b.blocker_id=?
+                AND b.blocked_id=m.sender_id
+            )
+
+            OR (
+                b.blocked_id=?
+                AND b.blocker_id=m.sender_id
+            )
+        )
+
+        AND NOT EXISTS(
+            SELECT 1 FROM hidden_messages h
+
+            WHERE h.user_id=?
+            AND h.message_id=m.id
+        )
+
+        ORDER BY m.id ASC
+
+        LIMIT 51
+        """,
+        (
+            current,
+            current,
+            current,
+            after,
+            upper,
+            current,
+            current,
+            current,
+        ),
+    )
+
+    more = len(rows) > 50
+
+    rows = rows[:50]
+
+    if rows:
+
+        ids = [
+            item["id"]
+            for item in rows
+        ]
+
+        marks = ",".join(
+            "?" for _ in ids
+        )
+
+        with transaction() as connection:
+
+            result = connection.execute(
+                f"""
+                UPDATE messages
+
+                SET delivered_at=?
+
+                WHERE receiver_id=?
+
+                AND id IN ({marks})
+
+                AND delivered_at IS NULL
+                """,
+                [
+                    utc_now(),
+                    current,
+                    *ids,
+                ],
+            )
+
+            if result.rowcount:
+
+                for sender in {
+                    item["sender_id"]
+                    for item in rows
+                }:
+
+                    event(
+                        sender,
+                        current,
+                        None,
+                        "delivery",
+                    )
+
+    for item in rows:
+
+        if item.get("alias"):
+            item["display_name"] = item["alias"]
+
+        if not g.user["notification_preview"]:
+
+            item["body"] = "Новое сообщение"
+            item["kind"] = None
+
+    return jsonify(
+        cursor=(
+            rows[-1]["id"]
+            if more
+            else max(after, upper)
+        ),
+
+        notifications=rows,
+
+        has_more=more,
+    )
+
+
+# =============================================
+# ZERO Theme Studio
+# =============================================
+
+THEME_COLORS = {
+    "a1",
+    "a2",
+    "tx",
+    "mtx",
+    "other",
+    "bg1",
+    "bg2",
+    "bar",
+    "side1",
+    "side2",
+    "voiceIn",
+    "voiceOut",
+    "surface",
+    "panel",
+    "input",
+    "menu",
+    "line",
+    "icon",
+    "statusOn",
+    "statusOff",
+    "reply",
+}
+
+
+THEME_NUMBERS = {
+    "bubOp": (0.3, 1, 1),
+    "angle": (0, 360, 135),
+    "dim": (0, 0.8, 0.35),
+    "radius": (10, 30, 19),
+    "msgWidth": (65, 96, 82),
+    "fontScale": (0.85, 1.2, 1),
+    "surfaceOpacity": (0.65, 1, 1),
+    "bgBlur": (0, 24, 0),
+}
+
+
+def clean_theme(raw):
+
+    if not isinstance(raw, dict):
+        return None
+
+    result = {}
+
+    for key in THEME_COLORS:
+
+        color = valid_color(
+            raw.get(key),
+            None,
+        )
+
+        if color:
+            result[key] = color
+
+    for key, limits in THEME_NUMBERS.items():
+
+        result[key] = clamp(
+            raw.get(key),
+            *limits,
+        )
+
+    result["angle"] = int(
+        round(result["angle"])
+    )
+
+    result["bgMode"] = (
+        raw.get("bgMode")
+        if raw.get("bgMode") in (
+            "default",
+            "solid",
+            "gradient",
+            "image",
+        )
+        else "default"
+    )
+
+    result["sideMode"] = (
+        raw.get("sideMode")
+        if raw.get("sideMode") in (
+            "default",
+            "solid",
+            "gradient",
+        )
+        else "default"
+    )
+
+    result["barOn"] = (
+        raw.get("barOn") is True
+    )
+
+    result["sideAttach"] = (
+        raw.get("sideAttach") is not False
+    )
+
+    result["animations"] = (
+        raw.get("animations") is not False
+    )
+
+    for key in ("img", "sideImg"):
+
+        image = raw.get(key, "")
+
+        if (
+            isinstance(image, str)
+            and len(image) <= 700000
+            and IMAGE_PATTERN.fullmatch(image)
+        ):
+            result[key] = image
+
+        else:
+            result[key] = ""
+
+    if (
+        result["bgMode"] == "image"
+        and not result["img"]
+    ):
+        result["bgMode"] = "default"
+
+    return result
+
+
+def clean_theme_state(raw):
+
+    if (
+        not isinstance(raw, dict)
+        or set(raw) - {"g", "c", "s"}
+    ):
+        return None
+
+    result = {
+        "g": None,
+        "c": {},
+        "s": [],
+    }
+
+    if raw.get("g") is not None:
+
+        theme = clean_theme(raw["g"])
+
+        if theme is None:
+            return None
+
+        result["g"] = theme
+
+    chats = raw.get("c", {})
+
+    if (
+        not isinstance(chats, dict)
+        or len(chats) > 500
+    ):
+        return None
+
+    for peer, raw_theme in chats.items():
+
+        if (
+            not peer.isascii()
+            or not peer.isdigit()
+            or len(peer) > 20
+        ):
+            return None
+
+        theme = clean_theme(raw_theme)
+
+        if theme is None:
+            return None
+
+        result["c"][peer] = theme
+
+    saved = raw.get("s", [])
+
+    if (
+        not isinstance(saved, list)
+        or len(saved) > 30
+    ):
+        return None
+
+    for item in saved:
+
+        if not isinstance(item, dict):
+            return None
+
+        theme = clean_theme(
+            item.get("t")
+        )
+
+        if theme is None:
+            return None
+
+        result["s"].append({
+            "id": str(
+                item.get("id", "")
+            )[:40],
+
+            "n": str(
+                item.get("n", "Тема")
+            )[:40],
+
+            "t": theme,
+        })
+
+    return result
+
+
+@app.get("/api/theme")
+@auth_required
+def get_theme():
+
+    row = one(
+        """
+        SELECT theme_data,theme_revision
+        FROM users
+        WHERE id=?
+        """,
+        (uid(),),
+    )
+
+    raw = row["theme_data"] or ""
+
+    theme = None
+
+    if raw:
+
+        try:
+
+            theme = clean_theme_state(
+                json.loads(raw)
+            )
+
+        except (
+            TypeError,
+            ValueError,
+        ):
+            theme = None
+
+    return jsonify(
+        theme=theme,
+        revision=row["theme_revision"],
+    )
+
+
+@app.put("/api/theme")
+@auth_required
+def save_theme():
+
+    if not rate_ok(
+        f"theme:{uid()}",
+        30,
+        60,
+    ):
+        return too_many()
+
+    raw = request.get_json(silent=True)
+
+    if not isinstance(raw, dict):
+        return error(
+            "Некорректная тема"
+        )
+
+    revision = request.headers.get(
+        "X-Theme-Revision"
+    )
+
+    theme = clean_theme_state(raw)
+
+    if theme is None:
+        return error(
+            "Некорректная структура темы"
+        )
+
+    encoded = json.dumps(
+        theme,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    if len(encoded.encode("utf-8")) > 20000000:
+        return error(
+            "Тема превышает 20 МБ",
+            413,
+        )
+
+    sql = """
+        UPDATE users
+
+        SET theme_data=?,
+            theme_revision=theme_revision+1
+
+        WHERE id=?
+    """
+
+    params = [
+        encoded,
+        uid(),
+    ]
+
+    if revision is not None:
+
+        revision = safe_int(
+            revision,
+            -1,
+        )
+
+        if not 0 <= revision < 2**62:
+            return error(
+                "Некорректная версия темы"
+            )
+
+        sql += " AND theme_revision=?"
+
+        params.append(revision)
+
+    with transaction() as connection:
+
+        result = connection.execute(
+            sql,
+            params,
+        )
+
+        if result.rowcount != 1:
+            return error(
+                "Тема была изменена на другом устройстве",
+                409,
+            )
+
+        updated = one(
+            """
+            SELECT theme_revision
+            FROM users
+            WHERE id=?
+            """,
+            (uid(),),
+        )
+
+    return jsonify(
+        ok=True,
+        revision=updated["theme_revision"],
+    )
+
+
+# =============================================
+# Подключение остальных модулей
+# =============================================
+
+register_features(
+    app,
+    auth_required,
+    rate_ok,
+)
+
+register_mail(
+    app,
+    auth_required,
+    rate_ok,
+    create_session,
+    client_ip,
+)
+
+register_media(
+    app,
+    auth_required,
+    rate_ok,
+)
+
+
+# =============================================
+# Запуск
+# =============================================
 
 if __name__ == "__main__":
 
-    print()
-    print("==========================================")
-    print("           ZERO 1.0 — REBORN")
-    print("==========================================")
-    print(" Local: http://127.0.0.1:5000")
-    print("==========================================")
-    print()
-
     app.run(
-        host=os.environ.get("ZERO_HOST", "127.0.0.1"),
-        port=int(os.environ.get("PORT", "5000")),
-        debug=False
+        host="0.0.0.0",
+
+        port=int(
+            os.environ.get("PORT", "5000")
+        ),
+
+        threaded=True,
+        debug=False,
     )
