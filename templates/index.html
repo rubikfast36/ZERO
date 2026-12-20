@@ -1,0 +1,2736 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="aurora">
+<head>
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1, viewport-fit=cover"
+    >
+
+    <meta name="theme-color" content="#100d19">
+
+    <meta
+        name="description"
+        content="ZERO Aurora — пространство для общения."
+    >
+
+    <meta
+        name="mobile-web-app-capable"
+        content="yes"
+    >
+
+    <meta
+        name="apple-mobile-web-app-capable"
+        content="yes"
+    >
+
+    <meta name="color-scheme" content="dark light">
+
+    <title>ZERO — Aurora</title>
+
+    <link
+        rel="stylesheet"
+        href="{{ url_for('static', filename='style.css') }}?v={{ version }}"
+    >
+</head>
+
+<body
+    data-version="{{ version }}"
+    data-codename="{{ codename }}"
+>
+
+<!-- =========================================
+     ФОНОВОЕ ОФОРМЛЕНИЕ
+========================================== -->
+
+<div class="aurora-background" aria-hidden="true">
+    <div class="aurora-orb orb-one"></div>
+    <div class="aurora-orb orb-two"></div>
+    <div class="aurora-orb orb-three"></div>
+    <div class="aurora-grid"></div>
+</div>
+
+<!-- =========================================
+     ЭКРАН ЗАГРУЗКИ
+========================================== -->
+
+<div id="splashScreen" class="splash-screen">
+
+    <div class="splash-content">
+
+        <div class="splash-logo">
+            <div class="logo-orbit"></div>
+            <div class="logo-orbit orbit-secondary"></div>
+            <span class="logo-symbol">Z</span>
+        </div>
+
+        <h1 class="splash-title">ZERO</h1>
+
+        <div class="splash-subtitle">
+            AURORA
+        </div>
+
+        <div class="splash-loader">
+            <span></span>
+        </div>
+
+        <p id="splashStatus">
+            Подключение…
+        </p>
+
+    </div>
+
+    <div class="splash-version">
+        ZERO {{ version }} · {{ codename }}
+    </div>
+
+</div>
+
+<noscript>
+    Для работы ZERO необходимо включить JavaScript.
+</noscript>
+
+<!-- =========================================
+     АВТОРИЗАЦИЯ
+========================================== -->
+
+<main id="authScreen" class="auth-screen" hidden>
+
+    <section class="auth-card glass-panel">
+
+        <header class="auth-brand">
+
+            <div class="brand-logo">Z</div>
+
+            <h1>ZERO</h1>
+
+            <span class="brand-edition">
+                AURORA
+            </span>
+
+            <p>Общение начинается здесь.</p>
+
+        </header>
+
+        <div
+            id="authError"
+            class="form-error"
+            role="alert"
+            hidden
+        ></div>
+
+        <div
+            id="authSuccess"
+            class="form-success"
+            role="status"
+            hidden
+        ></div>
+
+        <!-- Вход -->
+
+        <section id="loginPanel" class="auth-panel">
+
+            <h2>С возвращением</h2>
+
+            <form id="loginForm" method="post">
+
+                <label class="field">
+                    <span>Имя пользователя или почта</span>
+
+                    <input
+                        id="loginUsername"
+                        type="text"
+                        autocomplete="username"
+                        placeholder="Имя или email"
+                        maxlength="254"
+                        required
+                    >
+                </label>
+
+                <label class="field">
+                    <span>Пароль</span>
+
+                    <span class="password-field">
+
+                        <input
+                            id="loginPassword"
+                            type="password"
+                            autocomplete="current-password"
+                            maxlength="200"
+                            placeholder="Введите пароль"
+                            required
+                        >
+
+                        <button
+                            type="button"
+                            class="password-toggle"
+                            data-toggle-password="loginPassword"
+                            aria-label="Показать пароль"
+                        >
+                            ◉
+                        </button>
+
+                    </span>
+                </label>
+
+                <button
+                    type="button"
+                    class="text-button forgot-link"
+                    data-auth="forgot"
+                >
+                    Забыли пароль?
+                </button>
+
+                <button
+                    type="submit"
+                    class="primary-button full-width"
+                >
+                    Войти
+                </button>
+
+            </form>
+
+            <div class="auth-divider">
+                <span>или</span>
+            </div>
+
+            <button
+                class="secondary-button full-width"
+                data-auth="signup"
+            >
+                Создать аккаунт
+            </button>
+
+        </section>
+
+        <!-- Регистрация -->
+
+        <section
+            id="signupPanel"
+            class="auth-panel"
+            hidden
+        >
+
+            <h2>Создание аккаунта</h2>
+
+            <form id="signupForm" method="post">
+
+                <label class="field">
+                    <span>Имя пользователя</span>
+
+                    <input
+                        id="signupUsername"
+                        type="text"
+                        autocomplete="username"
+                        placeholder="username"
+                        minlength="3"
+                        maxlength="32"
+                        pattern="[A-Za-z0-9_]{3,32}"
+                        required
+                    >
+
+                    <small>
+                        Латинские буквы, цифры и подчёркивание
+                    </small>
+                </label>
+
+                <label class="field">
+                    <span>Электронная почта</span>
+
+                    <input
+                        id="signupEmail"
+                        type="email"
+                        autocomplete="email"
+                        placeholder="example@gmail.com"
+                        maxlength="254"
+                        required
+                    >
+                </label>
+
+                <label class="field">
+                    <span>Пароль</span>
+
+                    <input
+                        id="signupPassword"
+                        type="password"
+                        autocomplete="new-password"
+                        placeholder="Минимум 8 символов"
+                        minlength="8"
+                        maxlength="200"
+                        required
+                    >
+                </label>
+
+                <label class="field">
+                    <span>Повторите пароль</span>
+
+                    <input
+                        id="signupPasswordRepeat"
+                        type="password"
+                        autocomplete="new-password"
+                        minlength="8"
+                        maxlength="200"
+                        required
+                    >
+                </label>
+
+                <button
+                    class="primary-button full-width"
+                    type="submit"
+                >
+                    Продолжить
+                </button>
+
+            </form>
+
+            <button
+                class="text-button"
+                data-auth="login"
+            >
+                Уже есть аккаунт? Войти
+            </button>
+
+        </section>
+
+        <!-- Подтверждение регистрации -->
+
+        <section
+            id="verifyPanel"
+            class="auth-panel"
+            hidden
+        >
+
+            <div class="auth-illustration">✉</div>
+
+            <h2>Подтвердите почту</h2>
+
+            <p class="muted">
+                Мы отправили код подтверждения на
+            </p>
+
+            <strong id="verifyEmail"></strong>
+
+            <form id="verifyForm" method="post">
+
+                <input
+                    id="verifyCode"
+                    class="verification-code"
+                    type="text"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
+                    maxlength="6"
+                    minlength="6"
+                    pattern="[0-9]{6}"
+                    placeholder="000000"
+                    aria-label="Код подтверждения"
+                    required
+                >
+
+                <button
+                    class="primary-button full-width"
+                    type="submit"
+                >
+                    Подтвердить
+                </button>
+
+            </form>
+
+            <button
+                id="resendSignupCode"
+                class="text-button"
+                disabled
+            >
+                Отправить повторно
+            </button>
+
+            <button
+                class="text-button"
+                data-auth="signup"
+            >
+                Изменить почту
+            </button>
+
+        </section>
+
+        <!-- Восстановление пароля -->
+
+        <section
+            id="forgotPanel"
+            class="auth-panel"
+            hidden
+        >
+
+            <h2>Восстановление доступа</h2>
+
+            <p class="muted">
+                Введите почту, привязанную к аккаунту.
+            </p>
+
+            <form id="forgotForm" method="post">
+
+                <label class="field">
+                    <span>Электронная почта</span>
+
+                    <input
+                        id="forgotEmail"
+                        type="email"
+                        autocomplete="email"
+                        maxlength="254"
+                        required
+                    >
+                </label>
+
+                <button
+                    type="submit"
+                    class="primary-button full-width"
+                >
+                    Отправить ссылку
+                </button>
+
+            </form>
+
+            <button
+                class="text-button"
+                data-auth="login"
+            >
+                Вернуться ко входу
+            </button>
+
+        </section>
+
+        <!-- Новый пароль -->
+
+        <section
+            id="resetPanel"
+            class="auth-panel"
+            hidden
+        >
+
+            <h2>Новый пароль</h2>
+
+            <form id="resetForm" method="post">
+
+                <label class="field">
+                    <span>Новый пароль</span>
+
+                    <input
+                        id="resetPassword"
+                        type="password"
+                        autocomplete="new-password"
+                        minlength="8"
+                        maxlength="200"
+                        required
+                    >
+                </label>
+
+                <label class="field">
+                    <span>Повторите пароль</span>
+
+                    <input
+                        id="resetPasswordRepeat"
+                        type="password"
+                        autocomplete="new-password"
+                        minlength="8"
+                        maxlength="200"
+                        required
+                    >
+                </label>
+
+                <button
+                    class="primary-button full-width"
+                    type="submit"
+                >
+                    Изменить пароль
+                </button>
+
+            </form>
+
+            <button
+                class="text-button"
+                data-auth="login"
+            >
+                Вернуться ко входу
+            </button>
+
+        </section>
+
+        <footer class="auth-footer">
+            ZERO {{ version }} · {{ codename }}
+        </footer>
+
+    </section>
+
+</main>
+
+<!-- =========================================
+     ОСНОВНОЙ ИНТЕРФЕЙС
+========================================== -->
+
+<main id="appScreen" class="app-shell" hidden>
+
+    <!-- Левая навигация -->
+
+    <nav
+        id="navigationRail"
+        class="navigation-rail"
+        aria-label="Навигация"
+    >
+
+        <button
+            class="rail-brand"
+            data-action="chats"
+            aria-label="ZERO"
+        >
+            Z
+        </button>
+
+        <div class="rail-actions">
+
+            <button
+                class="rail-button active"
+                data-action="chats"
+                title="Переписки"
+                aria-label="Переписки"
+            >
+                <span data-icon="chat">☵</span>
+
+                <span
+                    id="totalUnread"
+                    class="rail-badge"
+                    hidden
+                ></span>
+            </button>
+
+            <button
+                class="rail-button"
+                data-action="contacts"
+                title="Пользователи"
+                aria-label="Пользователи"
+            >
+                <span data-icon="users">♙</span>
+            </button>
+
+            <button
+                class="rail-button"
+                data-action="saved"
+                title="Сохранённые сообщения"
+                aria-label="Сохранённые сообщения"
+            >
+                <span data-icon="bookmark">◇</span>
+            </button>
+
+            <button
+                class="rail-button"
+                data-action="favorites"
+                title="Избранное"
+                aria-label="Избранное"
+            >
+                <span data-icon="star">☆</span>
+            </button>
+
+            <button
+                class="rail-button"
+                data-action="archive"
+                title="Архив"
+                aria-label="Архив"
+            >
+                <span data-icon="archive">▤</span>
+            </button>
+
+        </div>
+
+        <div class="rail-bottom">
+
+            <button
+                class="rail-button"
+                data-action="themes"
+                title="Theme Studio"
+                aria-label="Theme Studio"
+            >
+                <span data-icon="palette">◈</span>
+            </button>
+
+            <button
+                class="rail-button"
+                data-action="settings"
+                title="Настройки"
+                aria-label="Настройки"
+            >
+                <span data-icon="settings">⚙</span>
+            </button>
+
+            <button
+                id="myAvatarButton"
+                class="rail-avatar avatar"
+                data-action="my-profile"
+                aria-label="Мой профиль"
+            ></button>
+
+        </div>
+
+    </nav>
+
+    <!-- =====================================
+         СПИСОК ДИАЛОГОВ
+    ====================================== -->
+
+    <aside id="sidebar" class="sidebar">
+
+        <header class="sidebar-header">
+
+            <div class="sidebar-title-row">
+
+                <button
+                    class="icon-button mobile-only"
+                    data-action="main-menu"
+                    aria-label="Открыть меню"
+                >
+                    ☰
+                </button>
+
+                <div>
+                    <h1 id="sidebarTitle">Чаты</h1>
+
+                    <span
+                        id="connectionStatus"
+                        class="connection-status"
+                        role="status"
+                    >
+                        Подключение…
+                    </span>
+                </div>
+
+                <button
+                    class="icon-button accent-icon"
+                    data-action="new-chat"
+                    aria-label="Новая переписка"
+                    title="Новая переписка"
+                >
+                    ＋
+                </button>
+
+            </div>
+
+            <div class="search-box">
+
+                <span class="search-icon" data-icon="search">
+                    ⌕
+                </span>
+
+                <input
+                    id="globalSearch"
+                    type="search"
+                    placeholder="Поиск"
+                    autocomplete="off"
+                    maxlength="100"
+                    aria-label="Поиск пользователей и чатов"
+                >
+
+                <button
+                    id="clearGlobalSearch"
+                    class="icon-button"
+                    aria-label="Очистить поиск"
+                    hidden
+                >
+                    ×
+                </button>
+
+            </div>
+
+            <div id="chatFilters" class="chat-filters">
+
+                <button
+                    class="filter-button active"
+                    data-filter="all"
+                >
+                    Все
+                </button>
+
+                <button
+                    class="filter-button"
+                    data-filter="unread"
+                >
+                    Непрочитанные
+                </button>
+
+                <button
+                    class="filter-button"
+                    data-filter="pinned"
+                >
+                    Закреплённые
+                </button>
+
+            </div>
+
+        </header>
+
+        <div id="sidebarContent" class="sidebar-content">
+
+            <div
+                id="sidebarLoading"
+                class="list-loading"
+                hidden
+            >
+                Загрузка…
+            </div>
+
+            <div
+                id="chatList"
+                class="chat-list"
+                aria-label="Список переписок"
+            ></div>
+
+            <div
+                id="userSearchResults"
+                class="user-search-results"
+                hidden
+            ></div>
+
+            <div
+                id="sidebarEmpty"
+                class="empty-state"
+                hidden
+            >
+                <div class="empty-icon">✦</div>
+
+                <h3>Здесь пока тихо</h3>
+
+                <p>Найди собеседника и начни общение.</p>
+
+                <button
+                    class="secondary-button"
+                    data-action="new-chat"
+                >
+                    Найти пользователя
+                </button>
+            </div>
+
+        </div>
+
+        <footer class="sidebar-footer">
+
+            <button
+                class="my-profile-preview"
+                data-action="my-profile"
+            >
+                <span id="sidebarAvatar" class="avatar"></span>
+
+                <span class="profile-preview-text">
+                    <strong id="sidebarMyName"></strong>
+                    <small id="sidebarMyUsername"></small>
+                </span>
+            </button>
+
+            <button
+                class="icon-button"
+                data-action="settings"
+                aria-label="Настройки"
+            >
+                ⚙
+            </button>
+
+        </footer>
+
+    </aside>
+
+    <!-- =====================================
+         ОБЛАСТЬ ПЕРЕПИСКИ
+    ====================================== -->
+
+    <section id="chatArea" class="chat-area">
+
+        <div
+            id="chatWallpaper"
+            class="chat-wallpaper"
+            aria-hidden="true"
+        ></div>
+
+        <div
+            id="chatWallpaperOverlay"
+            class="wallpaper-overlay"
+            aria-hidden="true"
+        ></div>
+
+        <!-- Пустой экран -->
+
+        <div id="welcomeScreen" class="welcome-screen">
+
+            <div class="welcome-card">
+
+                <div class="welcome-logo">Z</div>
+
+                <h1>ZERO</h1>
+
+                <div class="welcome-edition">
+                    AURORA
+                </div>
+
+                <p>
+                    Выбери переписку или начни новый диалог.
+                </p>
+
+                <button
+                    class="primary-button"
+                    data-action="new-chat"
+                >
+                    Начать общение
+                </button>
+
+            </div>
+
+        </div>
+
+        <!-- Открытый диалог -->
+
+        <section
+            id="conversation"
+            class="conversation"
+            hidden
+        >
+
+            <header class="chat-header">
+
+                <button
+                    id="chatBackButton"
+                    class="icon-button mobile-only"
+                    aria-label="Назад"
+                >
+                    ←
+                </button>
+
+                <button
+                    id="chatProfileButton"
+                    class="chat-person"
+                >
+
+                    <span
+                        id="chatAvatar"
+                        class="avatar chat-avatar"
+                    ></span>
+
+                    <span class="chat-person-info">
+
+                        <strong id="chatName"></strong>
+
+                        <span
+                            id="chatStatus"
+                            class="chat-status"
+                        ></span>
+
+                        <span
+                            id="typingIndicator"
+                            class="typing-indicator"
+                            hidden
+                        >
+                            печатает
+                            <i></i>
+                            <i></i>
+                            <i></i>
+                        </span>
+
+                    </span>
+
+                </button>
+
+                <div class="chat-header-actions">
+
+                    <button
+                        id="chatSearchButton"
+                        class="icon-button"
+                        title="Поиск сообщений"
+                        aria-label="Поиск сообщений"
+                    >
+                        ⌕
+                    </button>
+
+                    <button
+                        id="chatGalleryButton"
+                        class="icon-button desktop-only"
+                        title="Медиафайлы"
+                        aria-label="Медиафайлы"
+                    >
+                        ▧
+                    </button>
+
+                    <button
+                        id="chatMenuButton"
+                        class="icon-button"
+                        aria-label="Меню переписки"
+                    >
+                        ⋮
+                    </button>
+
+                </div>
+
+            </header>
+
+            <!-- Поиск внутри переписки -->
+
+            <div
+                id="messageSearchBar"
+                class="message-search-bar"
+                hidden
+            >
+
+                <input
+                    id="messageSearchInput"
+                    type="search"
+                    placeholder="Поиск в переписке"
+                    maxlength="150"
+                    aria-label="Поиск сообщений"
+                >
+
+                <span id="searchResultCount"></span>
+
+                <button
+                    id="previousSearchResult"
+                    class="icon-button"
+                    aria-label="Предыдущий результат"
+                >
+                    ↑
+                </button>
+
+                <button
+                    id="nextSearchResult"
+                    class="icon-button"
+                    aria-label="Следующий результат"
+                >
+                    ↓
+                </button>
+
+                <button
+                    id="closeMessageSearch"
+                    class="icon-button"
+                    aria-label="Закрыть поиск"
+                >
+                    ×
+                </button>
+
+            </div>
+
+            <!-- Закреплённое сообщение -->
+
+            <div
+                id="pinnedBar"
+                class="pinned-bar"
+                hidden
+            >
+
+                <button
+                    id="openPinnedMessage"
+                    class="pinned-content"
+                >
+                    <span>Закреплённое сообщение</span>
+                    <strong id="pinnedText"></strong>
+                </button>
+
+                <button
+                    id="unpinMessage"
+                    class="icon-button"
+                    aria-label="Открепить сообщение"
+                >
+                    ×
+                </button>
+
+            </div>
+
+            <!-- История сообщений -->
+
+            <div
+                id="messagesViewport"
+                class="messages-viewport"
+            >
+
+                <button
+                    id="loadOlderMessages"
+                    class="load-history-button"
+                    hidden
+                >
+                    Загрузить предыдущие сообщения
+                </button>
+
+                <div
+                    id="historyLoader"
+                    class="history-loader"
+                    hidden
+                >
+                    Загрузка истории…
+                </div>
+
+                <div
+                    id="messagesList"
+                    class="messages-list"
+                    role="log"
+                    aria-label="Сообщения"
+                    aria-live="polite"
+                ></div>
+
+                <div
+                    id="emptyConversation"
+                    class="empty-conversation"
+                    hidden
+                >
+                    <div class="empty-icon">✦</div>
+
+                    <h3>Начните общение</h3>
+
+                    <p>
+                        Отправьте первое сообщение.
+                    </p>
+
+                    <button
+                        id="sendGreeting"
+                        class="secondary-button"
+                    >
+                        👋 Привет!
+                    </button>
+                </div>
+
+            </div>
+
+            <button
+                id="scrollToBottom"
+                class="scroll-bottom-button"
+                aria-label="К последним сообщениям"
+                hidden
+            >
+                ↓
+
+                <span
+                    id="newMessagesCount"
+                    class="scroll-badge"
+                    hidden
+                ></span>
+            </button>
+
+            <!-- Ответ или редактирование -->
+
+            <div
+                id="composerContext"
+                class="composer-context"
+                hidden
+            >
+
+                <div class="composer-context-content">
+                    <strong id="composerContextTitle"></strong>
+                    <span id="composerContextText"></span>
+                </div>
+
+                <button
+                    id="cancelComposerContext"
+                    class="icon-button"
+                    aria-label="Отменить"
+                >
+                    ×
+                </button>
+
+            </div>
+
+            <!-- Предпросмотр вложения -->
+
+            <div
+                id="attachmentPreview"
+                class="attachment-preview"
+                hidden
+            >
+
+                <div id="attachmentPreviewContent"></div>
+
+                <div class="attachment-info">
+                    <strong id="attachmentName"></strong>
+                    <small id="attachmentSize"></small>
+                </div>
+
+                <button
+                    id="removeAttachment"
+                    class="icon-button"
+                    aria-label="Убрать вложение"
+                >
+                    ×
+                </button>
+
+            </div>
+
+            <!-- Загрузка файла -->
+
+            <div
+                id="uploadProgressBox"
+                class="upload-progress"
+                hidden
+            >
+                <progress
+                    id="uploadProgress"
+                    value="0"
+                    max="100"
+                ></progress>
+
+                <span id="uploadProgressText">0%</span>
+
+                <button
+                    id="cancelUpload"
+                    class="icon-button"
+                    aria-label="Отменить загрузку"
+                >
+                    ×
+                </button>
+            </div>
+
+            <!-- Запись голоса -->
+
+            <div
+                id="recordingBar"
+                class="recording-bar"
+                hidden
+            >
+
+                <button
+                    id="cancelRecording"
+                    class="icon-button danger"
+                    aria-label="Удалить запись"
+                >
+                    ×
+                </button>
+
+                <span class="recording-dot"></span>
+
+                <span id="recordingTime">00:00</span>
+
+                <canvas
+                    id="recordingWaveform"
+                    width="400"
+                    height="48"
+                ></canvas>
+
+                <button
+                    id="pauseRecording"
+                    class="icon-button"
+                    aria-label="Приостановить запись"
+                >
+                    Ⅱ
+                </button>
+
+                <button
+                    id="finishRecording"
+                    class="send-button"
+                    aria-label="Завершить запись"
+                >
+                    ✓
+                </button>
+
+            </div>
+
+            <!-- Поле ввода -->
+
+            <footer id="composer" class="composer">
+
+                <button
+                    id="attachmentButton"
+                    class="composer-button"
+                    aria-label="Прикрепить файл"
+                    title="Прикрепить"
+                >
+                    ＋
+                </button>
+
+                <div class="composer-input">
+
+                    <textarea
+                        id="messageInput"
+                        rows="1"
+                        maxlength="2000"
+                        placeholder="Сообщение…"
+                        aria-label="Текст сообщения"
+                    ></textarea>
+
+                    <button
+                        id="emojiButton"
+                        class="composer-button"
+                        aria-label="Эмодзи"
+                    >
+                        ☺
+                    </button>
+
+                </div>
+
+                <button
+                    id="voiceButton"
+                    class="composer-button"
+                    title="Голосовое сообщение"
+                    aria-label="Записать голосовое сообщение"
+                >
+                    <span data-icon="microphone">🎙</span>
+                </button>
+
+                <button
+                    id="circleButton"
+                    class="composer-button"
+                    title="Видеокружок"
+                    aria-label="Записать видеокружок"
+                >
+                    <span data-icon="video">◎</span>
+                </button>
+
+                <button
+                    id="sendButton"
+                    class="send-button"
+                    aria-label="Отправить сообщение"
+                    hidden
+                >
+                    ➤
+                </button>
+
+                <input
+                    id="mediaInput"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm"
+                    hidden
+                >
+
+                <input
+                    id="fileInput"
+                    type="file"
+                    hidden
+                >
+
+                <input
+                    id="audioInput"
+                    type="file"
+                    accept="audio/*"
+                    hidden
+                >
+
+            </footer>
+
+            <div
+                id="blockedChatNotice"
+                class="blocked-chat-notice"
+                hidden
+            >
+                Переписка недоступна
+            </div>
+
+        </section>
+
+    </section>
+
+    <!-- Мобильная навигация -->
+
+    <nav
+        id="mobileNavigation"
+        class="mobile-navigation"
+        aria-label="Мобильная навигация"
+    >
+
+        <button data-action="chats" class="active">
+            <span>☵</span>
+            Чаты
+        </button>
+
+        <button data-action="contacts">
+            <span>♙</span>
+            Люди
+        </button>
+
+        <button data-action="favorites">
+            <span>☆</span>
+            Избранное
+        </button>
+
+        <button data-action="settings">
+            <span>⚙</span>
+            Настройки
+        </button>
+
+    </nav>
+
+</main>
+
+<!-- =========================================
+     ОСНОВНОЕ МЕНЮ
+========================================== -->
+
+<div id="mainMenu" class="popup-menu" hidden>
+
+    <button data-action="my-profile">
+        Мой профиль
+    </button>
+
+    <button data-action="new-chat">
+        Новая переписка
+    </button>
+
+    <button data-action="saved">
+        Сохранённые сообщения
+    </button>
+
+    <button data-action="favorites">
+        Избранное
+    </button>
+
+    <button data-action="archive">
+        Архив
+    </button>
+
+    <button data-action="themes">
+        ZERO Theme Studio
+    </button>
+
+    <button data-action="settings">
+        Настройки
+    </button>
+
+</div>
+
+<!-- =========================================
+     КОНТЕКСТНОЕ МЕНЮ ДИАЛОГА
+========================================== -->
+
+<div id="chatContextMenu" class="popup-menu" hidden>
+
+    <button data-chat-action="profile">
+        Открыть профиль
+    </button>
+
+    <button data-chat-action="pin">
+        Закрепить диалог
+    </button>
+
+    <button data-chat-action="mute">
+        Отключить уведомления
+    </button>
+
+    <button data-chat-action="archive">
+        Переместить в архив
+    </button>
+
+    <button data-chat-action="alias">
+        Изменить имя для себя
+    </button>
+
+    <button data-chat-action="search">
+        Поиск сообщений
+    </button>
+
+    <button data-chat-action="gallery">
+        Медиафайлы
+    </button>
+
+    <button data-chat-action="theme">
+        Оформление переписки
+    </button>
+
+    <button
+        data-chat-action="block"
+        class="danger"
+    >
+        Заблокировать
+    </button>
+
+</div>
+
+<!-- =========================================
+     КОНТЕКСТНОЕ МЕНЮ СООБЩЕНИЯ
+========================================== -->
+
+<div
+    id="messageContextMenu"
+    class="popup-menu message-menu"
+    hidden
+>
+
+    <div id="quickReactions" class="quick-reactions">
+
+        <button data-reaction="❤️">❤️</button>
+        <button data-reaction="👍">👍</button>
+        <button data-reaction="😂">😂</button>
+        <button data-reaction="🔥">🔥</button>
+        <button data-reaction="😢">😢</button>
+        <button data-reaction="😮">😮</button>
+
+        <button id="moreReactions">＋</button>
+
+    </div>
+
+    <div class="menu-divider"></div>
+
+    <button data-message-action="reply">
+        Ответить
+    </button>
+
+    <button data-message-action="copy">
+        Копировать
+    </button>
+
+    <button data-message-action="edit">
+        Изменить
+    </button>
+
+    <button data-message-action="favorite">
+        Добавить в избранное
+    </button>
+
+    <button data-message-action="pin">
+        Закрепить
+    </button>
+
+    <button data-message-action="download">
+        Скачать
+    </button>
+
+    <button data-message-action="info">
+        Информация
+    </button>
+
+    <div class="menu-divider"></div>
+
+    <button
+        data-message-action="hide"
+        class="danger"
+    >
+        Удалить у себя
+    </button>
+
+    <button
+        data-message-action="delete"
+        class="danger"
+    >
+        Удалить у обоих
+    </button>
+
+</div>
+
+<!-- Меню вложений -->
+
+<div id="attachmentMenu" class="popup-menu" hidden>
+
+    <button data-attachment="media">
+        Фото или видео
+    </button>
+
+    <button data-attachment="file">
+        Документ
+    </button>
+
+    <button data-attachment="audio">
+        Аудиофайл
+    </button>
+
+    <button data-attachment="circle">
+        Видеокружок
+    </button>
+
+</div>
+
+<!-- Эмодзи -->
+
+<div id="emojiPicker" class="emoji-picker" hidden>
+
+    <input
+        id="emojiSearch"
+        type="search"
+        placeholder="Поиск эмодзи"
+        aria-label="Поиск эмодзи"
+    >
+
+    <div id="emojiCategories"></div>
+
+    <div id="emojiGrid" class="emoji-grid"></div>
+
+</div>
+
+<div
+    id="reactionPicker"
+    class="emoji-picker"
+    hidden
+>
+    <div id="reactionGrid" class="emoji-grid"></div>
+</div>
+
+<!-- =========================================
+     ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ
+========================================== -->
+
+<dialog id="profileDialog" class="modal profile-modal">
+
+    <div class="profile-cover" id="profileCover">
+
+        <button
+            class="modal-close"
+            data-close
+            aria-label="Закрыть"
+        >
+            ×
+        </button>
+
+    </div>
+
+    <div class="profile-body">
+
+        <div class="profile-avatar-wrap">
+            <div id="profileAvatar" class="avatar"></div>
+        </div>
+
+        <h2 id="profileName"></h2>
+
+        <p id="profileUsername" class="muted"></p>
+
+        <div id="profilePresence"></div>
+
+        <p id="profileStatus"></p>
+
+        <p id="profileBio" class="profile-bio"></p>
+
+        <div class="profile-actions">
+
+            <button
+                id="profileWrite"
+                class="primary-button"
+            >
+                Написать
+            </button>
+
+            <button
+                id="profileEdit"
+                class="secondary-button"
+            >
+                Изменить
+            </button>
+
+            <button
+                id="profileGallery"
+                class="secondary-button"
+            >
+                Медиа
+            </button>
+
+        </div>
+
+        <div class="settings-group">
+
+            <button id="profileAlias" class="settings-row">
+                Имя для себя
+            </button>
+
+            <button id="profileMute" class="settings-row">
+                Уведомления
+            </button>
+
+            <button
+                id="profileBlock"
+                class="settings-row danger"
+            >
+                Заблокировать
+            </button>
+
+        </div>
+
+        <small id="profileCreatedAt" class="muted"></small>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     НАСТРОЙКИ
+========================================== -->
+
+<dialog id="settingsDialog" class="modal settings-modal">
+
+    <header class="modal-header">
+
+        <h2>Настройки</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+
+    </header>
+
+    <div class="modal-body">
+
+        <button
+            id="settingsProfilePreview"
+            class="settings-profile"
+            data-action="edit-profile"
+        >
+
+            <span id="settingsAvatar" class="avatar"></span>
+
+            <span>
+                <strong id="settingsName"></strong>
+                <small id="settingsUsername"></small>
+            </span>
+
+        </button>
+
+        <h3 class="settings-label">Аккаунт</h3>
+
+        <div class="settings-group">
+
+            <button
+                class="settings-row"
+                data-action="edit-profile"
+            >
+                Редактировать профиль
+            </button>
+
+            <button
+                class="settings-row"
+                data-action="email"
+            >
+                Электронная почта
+                <small id="settingsEmailState"></small>
+            </button>
+
+            <button
+                class="settings-row"
+                data-action="privacy"
+            >
+                Конфиденциальность
+            </button>
+
+            <button
+                class="settings-row"
+                data-action="blocked"
+            >
+                Заблокированные пользователи
+            </button>
+
+        </div>
+
+        <h3 class="settings-label">Внешний вид</h3>
+
+        <div class="settings-group">
+
+            <button
+                class="settings-row theme-row"
+                data-action="themes"
+            >
+                <span>ZERO Theme Studio</span>
+                <small>Оформление и персонализация</small>
+            </button>
+
+            <button
+                class="settings-row"
+                data-action="animations"
+            >
+                Анимации
+            </button>
+
+        </div>
+
+        <h3 class="settings-label">Уведомления</h3>
+
+        <div class="settings-group">
+
+            <label class="settings-row">
+                <span>Уведомления браузера</span>
+
+                <input
+                    id="browserNotifications"
+                    class="switch"
+                    type="checkbox"
+                >
+            </label>
+
+            <label class="settings-row">
+                <span>Звук сообщений</span>
+
+                <input
+                    id="notificationSound"
+                    class="switch"
+                    type="checkbox"
+                    checked
+                >
+            </label>
+
+        </div>
+
+        <h3 class="settings-label">Сеансы</h3>
+
+        <div class="settings-group">
+
+            <button
+                id="logoutAllButton"
+                class="settings-row danger"
+            >
+                Завершить все сеансы
+            </button>
+
+            <button
+                id="logoutButton"
+                class="settings-row danger"
+            >
+                Выйти из аккаунта
+            </button>
+
+        </div>
+
+        <div class="settings-version">
+            ZERO {{ version }} · {{ codename }}
+        </div>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     РЕДАКТИРОВАНИЕ ПРОФИЛЯ
+========================================== -->
+
+<dialog id="editProfileDialog" class="modal">
+
+    <header class="modal-header">
+        <h2>Редактирование профиля</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+    </header>
+
+    <form id="editProfileForm" method="post" class="modal-body">
+
+        <div id="editCoverPreview" class="edit-cover">
+
+            <button type="button" id="changeCover">
+                Изменить обложку
+            </button>
+
+            <button type="button" id="removeCover">
+                Удалить
+            </button>
+
+        </div>
+
+        <input
+            id="coverFile"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            hidden
+        >
+
+        <div id="editAvatarPreview" class="avatar edit-avatar"></div>
+
+        <button type="button" id="changeAvatar" class="text-button">
+            Изменить фотографию
+        </button>
+
+        <button type="button" id="removeAvatar" class="text-button">
+            Удалить фотографию
+        </button>
+
+        <input
+            id="avatarFile"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            hidden
+        >
+
+        <label class="field">
+            <span>Отображаемое имя</span>
+            <input id="editDisplayName" maxlength="32">
+        </label>
+
+        <label class="field">
+            <span>Подпись профиля</span>
+            <input id="editStatus" maxlength="60">
+        </label>
+
+        <label class="field">
+            <span>О себе</span>
+            <textarea id="editBio" maxlength="300" rows="4"></textarea>
+        </label>
+
+        <h3>Пользовательские статусы</h3>
+
+        <label class="field">
+            <span>Когда я онлайн</span>
+            <input id="editOnlineText" maxlength="32">
+        </label>
+
+        <label class="field">
+            <span>Когда я не в сети</span>
+            <input id="editOfflineText" maxlength="32">
+        </label>
+
+        <label class="settings-row">
+            <span>Цвет онлайн-статуса</span>
+            <input id="editOnlineColor" type="color" value="#62dfa0">
+        </label>
+
+        <label class="settings-row">
+            <span>Цвет офлайн-статуса</span>
+            <input id="editOfflineColor" type="color" value="#a69bbd">
+        </label>
+
+        <label class="settings-row">
+            <span>Показывать статусы других пользователей</span>
+
+            <input
+                id="editShowCustomStatuses"
+                class="switch"
+                type="checkbox"
+            >
+        </label>
+
+        <h3>Обводка аватара</h3>
+
+        <label class="settings-row">
+            <span>Цвет обводки</span>
+            <input id="editRingColor" type="color" value="#8064bd">
+        </label>
+
+        <label class="field">
+            <span>Толщина обводки</span>
+
+            <input
+                id="editRingWidth"
+                type="range"
+                min="0"
+                max="12"
+                step="1"
+            >
+        </label>
+
+        <label class="field">
+            <span>Прозрачность обводки</span>
+
+            <input
+                id="editRingOpacity"
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+            >
+        </label>
+
+        <label class="settings-row">
+            <span>Цвет отметок прочтения</span>
+
+            <input
+                id="editReceiptColor"
+                type="color"
+                value="#c6a8ff"
+            >
+        </label>
+
+        <button type="submit" class="primary-button full-width">
+            Сохранить изменения
+        </button>
+
+    </form>
+
+</dialog>
+
+<!-- =========================================
+     КОНФИДЕНЦИАЛЬНОСТЬ
+========================================== -->
+
+<dialog id="privacyDialog" class="modal">
+
+    <header class="modal-header">
+        <h2>Конфиденциальность</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+    </header>
+
+    <form id="privacyForm" method="post" class="modal-body">
+
+        <div class="settings-group">
+
+            <label class="settings-row">
+                <span>Показывать онлайн-статус</span>
+
+                <input
+                    id="privacyOnline"
+                    type="checkbox"
+                    class="switch"
+                >
+            </label>
+
+            <label class="settings-row">
+                <span>Показывать, когда я печатаю</span>
+
+                <input
+                    id="privacyTyping"
+                    type="checkbox"
+                    class="switch"
+                >
+            </label>
+
+            <label class="settings-row">
+                <span>Отметки прочтения</span>
+
+                <input
+                    id="privacyReceipts"
+                    type="checkbox"
+                    class="switch"
+                >
+            </label>
+
+            <label class="settings-row">
+                <span>Предпросмотр уведомлений</span>
+
+                <input
+                    id="privacyNotificationPreview"
+                    type="checkbox"
+                    class="switch"
+                >
+            </label>
+
+        </div>
+
+        <button type="submit" class="primary-button full-width">
+            Сохранить
+        </button>
+
+    </form>
+
+</dialog>
+
+<!-- =========================================
+     ЭЛЕКТРОННАЯ ПОЧТА
+========================================== -->
+
+<dialog id="emailDialog" class="modal">
+
+    <header class="modal-header">
+        <h2>Электронная почта</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+    </header>
+
+    <div class="modal-body">
+
+        <div id="emailCurrent"></div>
+
+        <form id="emailBindingForm" method="post">
+
+            <label class="field">
+                <span>Электронная почта</span>
+
+                <input
+                    id="bindingEmail"
+                    type="email"
+                    autocomplete="email"
+                    required
+                >
+            </label>
+
+            <label class="field">
+                <span>Текущий пароль</span>
+
+                <input
+                    id="bindingPassword"
+                    type="password"
+                    autocomplete="current-password"
+                    maxlength="200"
+                    required
+                >
+            </label>
+
+            <button type="submit" class="primary-button full-width">
+                Отправить код
+            </button>
+
+        </form>
+
+        <form id="emailCodeForm" method="post" hidden>
+
+            <input
+                id="bindingCode"
+                class="verification-code"
+                type="text"
+                inputmode="numeric"
+                autocomplete="one-time-code"
+                pattern="[0-9]{6}"
+                maxlength="6"
+                placeholder="000000"
+                required
+            >
+
+            <button type="submit" class="primary-button full-width">
+                Подтвердить почту
+            </button>
+
+        </form>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     АНИМАЦИИ
+========================================== -->
+
+<dialog id="animationsDialog" class="modal">
+
+    <header class="modal-header">
+        <h2>Анимации</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+    </header>
+
+    <form id="animationsForm" method="post" class="modal-body">
+
+        <label class="settings-row">
+            <strong>Включить анимации</strong>
+
+            <input
+                id="animationsEnabled"
+                class="switch"
+                type="checkbox"
+            >
+        </label>
+
+        <div id="animationOptions" class="settings-group"></div>
+
+        <button type="submit" class="primary-button full-width">
+            Сохранить
+        </button>
+
+    </form>
+
+</dialog>
+
+<!-- =========================================
+     ZERO THEME STUDIO
+========================================== -->
+
+<dialog id="themeStudio" class="modal theme-studio">
+
+    <header class="modal-header">
+
+        <div>
+            <h2>ZERO Theme Studio</h2>
+            <small>Создай свой стиль</small>
+        </div>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+
+    </header>
+
+    <div class="theme-layout">
+
+        <section class="theme-controls">
+
+            <label class="field">
+                <span>Применить оформление</span>
+
+                <select id="themeScope">
+                    <option value="global">Ко всему приложению</option>
+                    <option value="chat">К текущему диалогу</option>
+                </select>
+            </label>
+
+            <h3>Готовые темы</h3>
+
+            <div id="themePresets" class="theme-presets"></div>
+
+            <h3>Мои темы</h3>
+
+            <div id="savedThemes" class="theme-presets"></div>
+
+            <details open>
+                <summary>Цвета интерфейса</summary>
+
+                <div
+                    id="themeColorControls"
+                    class="theme-color-controls"
+                ></div>
+            </details>
+
+            <details>
+                <summary>Фон переписки</summary>
+
+                <label class="field">
+                    <span>Тип фона</span>
+
+                    <select id="themeBackgroundMode">
+                        <option value="default">Стандартный</option>
+                        <option value="solid">Однотонный</option>
+                        <option value="gradient">Градиент</option>
+                        <option value="image">Изображение</option>
+                    </select>
+                </label>
+
+                <button
+                    id="themeChooseImage"
+                    class="secondary-button"
+                >
+                    Выбрать изображение
+                </button>
+
+                <input
+                    id="themeImageFile"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    hidden
+                >
+
+            </details>
+
+            <details>
+                <summary>Боковая панель</summary>
+
+                <label class="field">
+                    <span>Тип оформления</span>
+
+                    <select id="themeSideMode">
+                        <option value="default">Стандартный</option>
+                        <option value="solid">Однотонный</option>
+                        <option value="gradient">Градиент</option>
+                    </select>
+                </label>
+
+                <label class="settings-row">
+                    <span>Связать с общей темой</span>
+                    <input id="themeSideAttach" type="checkbox" class="switch">
+                </label>
+
+                <button
+                    id="themeChooseSideImage"
+                    class="secondary-button"
+                >
+                    Фон боковой панели
+                </button>
+
+                <input
+                    id="themeSideImageFile"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    hidden
+                >
+
+            </details>
+
+            <details>
+                <summary>Размеры и прозрачность</summary>
+
+                <div id="themeRangeControls"></div>
+            </details>
+
+            <label class="settings-row">
+                <span>Оформление верхней панели</span>
+                <input id="themeBarOn" type="checkbox" class="switch">
+            </label>
+
+            <label class="settings-row">
+                <span>Анимации темы</span>
+                <input id="themeAnimations" type="checkbox" class="switch">
+            </label>
+
+        </section>
+
+        <section id="themePreview" class="theme-preview">
+
+            <header class="preview-header">
+                <div class="avatar">A</div>
+
+                <div>
+                    <strong>Aurora</strong>
+                    <small>в сети</small>
+                </div>
+            </header>
+
+            <div class="preview-messages">
+
+                <div class="preview-bubble incoming">
+                    Привет! Как тебе новая тема?
+                </div>
+
+                <div class="preview-bubble outgoing">
+                    Выглядит великолепно! ✨
+                </div>
+
+                <div class="preview-bubble incoming">
+                    <div class="preview-reply">
+                        Выглядит великолепно!
+                    </div>
+
+                    Создай своё оформление 💜
+                </div>
+
+            </div>
+
+            <div class="preview-composer">
+                Сообщение…
+            </div>
+
+        </section>
+
+    </div>
+
+    <footer class="modal-footer">
+
+        <button id="themeReset" class="text-button">
+            Сбросить
+        </button>
+
+        <button id="themeSavePreset" class="secondary-button">
+            Сохранить как тему
+        </button>
+
+        <button id="themeApply" class="primary-button">
+            Применить
+        </button>
+
+    </footer>
+
+</dialog>
+
+<!-- =========================================
+     ГАЛЕРЕЯ
+========================================== -->
+
+<dialog id="galleryDialog" class="modal gallery-modal">
+
+    <header class="modal-header">
+        <h2>Медиафайлы</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+    </header>
+
+    <div class="gallery-tabs">
+
+        <button class="active" data-gallery="all">
+            Все
+        </button>
+
+        <button data-gallery="image">
+            Фото
+        </button>
+
+        <button data-gallery="video">
+            Видео
+        </button>
+
+        <button data-gallery="circle">
+            Кружки
+        </button>
+
+        <button data-gallery="voice">
+            Голосовые
+        </button>
+
+        <button data-gallery="audio">
+            Аудио
+        </button>
+
+        <button data-gallery="file">
+            Файлы
+        </button>
+
+    </div>
+
+    <div class="modal-body">
+
+        <div id="galleryGrid" class="gallery-grid"></div>
+
+        <div id="galleryEmpty" class="empty-state" hidden>
+            Здесь пока нет вложений.
+        </div>
+
+        <button
+            id="galleryLoadMore"
+            class="secondary-button full-width"
+            hidden
+        >
+            Загрузить ещё
+        </button>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     ПРОСМОТР МЕДИА
+========================================== -->
+
+<dialog id="mediaViewer" class="media-viewer">
+
+    <header class="viewer-header">
+
+        <span id="viewerTitle"></span>
+
+        <button id="viewerDownload" class="icon-button">
+            Скачать
+        </button>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+
+    </header>
+
+    <button
+        id="viewerPrevious"
+        class="viewer-navigation previous"
+        aria-label="Предыдущий файл"
+    >
+        ‹
+    </button>
+
+    <div id="viewerContent" class="viewer-content"></div>
+
+    <button
+        id="viewerNext"
+        class="viewer-navigation next"
+        aria-label="Следующий файл"
+    >
+        ›
+    </button>
+
+    <div id="viewerCaption" class="viewer-caption"></div>
+
+</dialog>
+
+<!-- =========================================
+     ЗАПИСЬ ВИДЕОКРУЖКА
+========================================== -->
+
+<dialog id="circleRecorder" class="modal circle-recorder">
+
+    <header class="modal-header">
+
+        <h2>Видеосообщение</h2>
+
+        <button id="cancelCircleRecording" class="modal-close">
+            ×
+        </button>
+
+    </header>
+
+    <div class="circle-camera">
+
+        <video
+            id="circleCameraPreview"
+            autoplay
+            muted
+            playsinline
+        ></video>
+
+        <div class="circle-recording-ring"></div>
+
+    </div>
+
+    <div id="circleTimer">00:00</div>
+
+    <div class="circle-controls">
+
+        <button
+            id="switchCamera"
+            class="icon-button"
+            aria-label="Сменить камеру"
+        >
+            ↻
+        </button>
+
+        <button id="startCircleRecording" class="record-button">
+            Записать
+        </button>
+
+        <button id="stopCircleRecording" class="record-button" hidden>
+            Стоп
+        </button>
+
+        <button id="sendCircleRecording" class="send-button" hidden>
+            ➤
+        </button>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     ИЗБРАННЫЕ СООБЩЕНИЯ
+========================================== -->
+
+<dialog id="favoritesDialog" class="modal">
+
+    <header class="modal-header">
+        <h2>Избранное</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+    </header>
+
+    <div class="modal-body">
+
+        <div id="favoritesList"></div>
+
+        <div id="favoritesEmpty" class="empty-state" hidden>
+            Добавляй важные сообщения в избранное.
+        </div>
+
+        <button
+            id="favoritesLoadMore"
+            class="secondary-button full-width"
+            hidden
+        >
+            Загрузить ещё
+        </button>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     ЗАБЛОКИРОВАННЫЕ ПОЛЬЗОВАТЕЛИ
+========================================== -->
+
+<dialog id="blockedDialog" class="modal">
+
+    <header class="modal-header">
+
+        <h2>Заблокированные</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+
+    </header>
+
+    <div class="modal-body">
+
+        <div id="blockedUsersList"></div>
+
+        <div id="blockedUsersEmpty" class="empty-state" hidden>
+            Заблокированных пользователей нет.
+        </div>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     ИНФОРМАЦИЯ О СООБЩЕНИИ
+========================================== -->
+
+<dialog id="messageInfoDialog" class="modal">
+
+    <header class="modal-header">
+
+        <h2>Информация</h2>
+
+        <button class="modal-close" data-close aria-label="Закрыть">
+            ×
+        </button>
+
+    </header>
+
+    <div id="messageInfoContent" class="modal-body"></div>
+
+</dialog>
+
+<!-- =========================================
+     УНИВЕРСАЛЬНОЕ ПОДТВЕРЖДЕНИЕ
+========================================== -->
+
+<dialog id="confirmDialog" class="modal compact-modal">
+
+    <div class="modal-body">
+
+        <h2 id="confirmTitle">Подтверждение</h2>
+
+        <p id="confirmText"></p>
+
+        <div class="modal-actions">
+
+            <button id="confirmCancel" class="secondary-button">
+                Отмена
+            </button>
+
+            <button id="confirmAccept" class="primary-button">
+                Подтвердить
+            </button>
+
+        </div>
+
+    </div>
+
+</dialog>
+
+<!-- =========================================
+     УНИВЕРСАЛЬНЫЙ ВВОД ТЕКСТА
+========================================== -->
+
+<dialog id="promptDialog" class="modal compact-modal">
+
+    <form id="promptForm" method="dialog" class="modal-body">
+
+        <h2 id="promptTitle"></h2>
+
+        <label class="field">
+            <span id="promptLabel"></span>
+
+            <input
+                id="promptInput"
+                type="text"
+                maxlength="40"
+            >
+        </label>
+
+        <div class="modal-actions">
+
+            <button
+                type="button"
+                id="promptCancel"
+                class="secondary-button"
+            >
+                Отмена
+            </button>
+
+            <button
+                type="submit"
+                class="primary-button"
+            >
+                Сохранить
+            </button>
+
+        </div>
+
+    </form>
+
+</dialog>
+
+<!-- =========================================
+     УВЕДОМЛЕНИЯ И ОШИБКИ
+========================================== -->
+
+<div
+    id="toastContainer"
+    class="toast-container"
+    aria-live="polite"
+></div>
+
+<div
+    id="offlineBanner"
+    class="offline-banner"
+    role="status"
+    hidden
+>
+    Нет подключения к серверу.
+    Повторное подключение…
+</div>
+
+<div
+    id="globalLoader"
+    class="global-loader"
+    hidden
+>
+    <div class="spinner"></div>
+</div>
+
+<!-- =========================================
+     ШАБЛОН ДИАЛОГА
+========================================== -->
+
+<template id="chatItemTemplate">
+
+    <button class="chat-item">
+
+        <span class="chat-item-avatar-wrap">
+
+            <span class="avatar"></span>
+
+            <span class="online-dot" hidden></span>
+
+        </span>
+
+        <span class="chat-item-content">
+
+            <span class="chat-item-top">
+
+                <strong class="chat-item-name"></strong>
+
+                <time class="chat-item-time"></time>
+
+            </span>
+
+            <span class="chat-item-bottom">
+
+                <span class="chat-item-preview"></span>
+
+                <span class="chat-item-meta">
+
+                    <span class="chat-muted" hidden>◌</span>
+
+                    <span class="chat-pinned" hidden>◆</span>
+
+                    <span class="unread-badge" hidden></span>
+
+                </span>
+
+            </span>
+
+        </span>
+
+    </button>
+
+</template>
+
+<!-- =========================================
+     ШАБЛОН СООБЩЕНИЯ
+========================================== -->
+
+<template id="messageTemplate">
+
+    <article class="message">
+
+        <div class="message-bubble">
+
+            <div class="forwarded-label" hidden>
+                Пересланное сообщение
+            </div>
+
+            <button class="message-reply" hidden>
+
+                <strong class="reply-author"></strong>
+
+                <span class="reply-text"></span>
+
+            </button>
+
+            <div class="message-media"></div>
+
+            <div class="message-text"></div>
+
+            <div class="message-meta">
+
+                <span class="message-favorite" hidden>★</span>
+
+                <span class="message-edited" hidden>
+                    изм.
+                </span>
+
+                <time class="message-time"></time>
+
+                <span class="message-receipt"></span>
+
+            </div>
+
+        </div>
+
+        <div class="message-reactions" hidden></div>
+
+        <button
+            class="message-retry"
+            hidden
+        >
+            Отправить повторно
+        </button>
+
+    </article>
+
+</template>
+
+<!-- =========================================
+     ШАБЛОН ГОЛОСОВОГО СООБЩЕНИЯ
+========================================== -->
+
+<template id="voiceMessageTemplate">
+
+    <div class="voice-message">
+
+        <button
+            class="voice-play"
+            aria-label="Воспроизвести"
+        >
+            ▶
+        </button>
+
+        <div class="voice-content">
+
+            <canvas
+                class="voice-waveform"
+                width="320"
+                height="48"
+            ></canvas>
+
+            <input
+                class="voice-seek"
+                type="range"
+                min="0"
+                max="100"
+                value="0"
+                aria-label="Позиция воспроизведения"
+            >
+
+            <span class="voice-duration">00:00</span>
+
+        </div>
+
+        <button class="voice-speed">1×</button>
+
+        <audio preload="metadata"></audio>
+
+    </div>
+
+</template>
+
+<!-- =========================================
+     ШАБЛОН ВИДЕОКРУЖКА
+========================================== -->
+
+<template id="circleMessageTemplate">
+
+    <div class="circle-message">
+
+        <video
+            class="circle-video"
+            playsinline
+            preload="metadata"
+        ></video>
+
+        <button
+            class="circle-play"
+            aria-label="Воспроизвести видеосообщение"
+        >
+            ▶
+        </button>
+
+        <span class="circle-duration"></span>
+
+    </div>
+
+</template>
+
+<!-- =========================================
+     ПОДКЛЮЧЕНИЕ JAVASCRIPT
+========================================== -->
+
+<script
+    defer
+    src="{{ url_for('static', filename='app.js') }}?v={{ version }}"
+></script>
+
+<script
+    defer
+    src="{{ url_for('static', filename='chat.js') }}?v={{ version }}"
+></script>
+
+<script
+    defer
+    src="{{ url_for('static', filename='media.js') }}?v={{ version }}"
+></script>
+
+<script
+    defer
+    src="{{ url_for('static', filename='themes.js') }}?v={{ version }}"
+></script>
+
+</body>
+</html>
